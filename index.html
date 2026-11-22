@@ -1990,6 +1990,46 @@
               flex-direction: column;
               gap: 6px;
             }
+            /* Chủ nhật: 2 khung nhỏ Buổi sáng / Buổi chiều trong cùng 1 khung lớn */
+            .xep-lop-session-grid {
+              display: grid;
+              grid-template-columns: 1fr;
+              gap: 8px;
+            }
+            .xep-lop-session {
+              border: 1px dashed var(--line);
+              border-radius: 10px;
+              padding: 8px;
+              display: flex;
+              flex-direction: column;
+              gap: 6px;
+              background: rgba(0, 0, 0, .18);
+            }
+            .xep-lop-session-label {
+              font-size: .8rem;
+              font-weight: 900;
+              color: var(--yellow);
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              padding: 5px 8px;
+              border-radius: 7px;
+              background: rgba(255, 213, 74, .08);
+              border: 1px solid rgba(255, 213, 74, .25);
+              letter-spacing: .3px;
+            }
+            .xep-lop-session-icon { font-size: 1rem; line-height: 1; }
+            .xep-lop-session-count {
+              margin-left: auto;
+              font-size: .7rem;
+              color: var(--muted);
+              font-weight: 800;
+              background: rgba(255, 255, 255, .06);
+              border: 1px solid var(--line);
+              border-radius: 9px;
+              padding: 2px 8px;
+              white-space: nowrap;
+            }
             .xep-lop-class-btn {
               display: flex;
               align-items: center;
@@ -2823,6 +2863,7 @@
               // Ngày (dạng yyyy-mm-dd) mà tab đang xem đang theo, dùng để phát hiện sang ngày mới.
               todayDayStamp: "",
               sundaySessionFilter: "",
+              _sundaySessionManual: false,
               scheduleClassOptions: [],
               scheduleAdminUnlocked: false,
               xepLopUnlocked: false,
@@ -3187,47 +3228,33 @@
                */
               normalizeScheduleCardNames() {
                 if (!this.schedule) return;
-                const canonical = new Set();
-                Object.entries(this.db || {}).forEach(([key, data]) => {
-                  const name = String((data && data.name) || key || "").trim();
-                  if (name) canonical.add(name);
-                });
-                if (!canonical.size) return;
-                const normByCanonical = new Map();
-                for (const n of canonical) normByCanonical.set(this.normalizeClassName(n), n);
-
-                const matchCanonical = (rawName) => {
-                  const trimmed = String(rawName || "").trim();
-                  if (!trimmed) return "";
-                  if (canonical.has(trimmed)) return trimmed;
-                  const norm = this.normalizeClassName(trimmed);
-                  if (norm && normByCanonical.has(norm)) return normByCanonical.get(norm);
-                  const tokens = trimmed.split(/\s+/);
-                  for (let i = tokens.length; i >= 1; i--) {
-                    const prefix = tokens.slice(0, i).join(" ");
-                    if (canonical.has(prefix)) return prefix;
-                    const prefixNorm = this.normalizeClassName(prefix);
-                    if (prefixNorm && normByCanonical.has(prefixNorm)) return normByCanonical.get(prefixNorm);
-                  }
-                  return "";
-                };
-
                 Object.keys(this.SCHEDULE_DAYS).forEach(day => {
                   const list = Array.isArray(this.schedule?.[day]) ? this.schedule[day] : [];
                   if (!list.length) return;
                   let changed = false;
                   const nextList = list.map(item => {
                     if (!item) return item;
-                    const newName = matchCanonical(item.lopName);
+                    const rawName = String(item.lopName || "").trim();
+                    if (!rawName) return item;
+                    // Giữ nguyên tên lớp nhúng tên giáo viên (vd "EVIC L6 - Lê Thu Hà") —
+                    // không rewrite về tên trần, để giáo viên không bị biến mất.
+                    if (this._hasEmbeddedTeacher && this._hasEmbeddedTeacher(rawName)) return item;
+                    // Đưa tên thô (sheet L "E2+3 GALAXY" / lớp trần "GALAXY L2+3") về dạng
+                    // SV→12 ("GALAXY L2+3 Thắm") — lớp + giáo viên đi kèm, không giữ tên sheet L.
+                    const newName = this.getClassDisplayName ? this.getClassDisplayName(rawName) : "";
                     if (!newName) return item;
-                    if (newName === String(item.lopName || "").trim()) return item;
+                    if (newName === rawName) return item;
                     changed = true;
                     return Object.assign({}, item, {
                       lopName: newName,
                       lopLink: `https://hatbui10.github.io/diemdanh/?class=${encodeURIComponent(newName)}`
                     });
                   });
-                  if (changed) this.schedule[day] = nextList;
+                  // Gộp các thẻ trùng lớp: giữ thẻ CÓ giáo viên, xoá thẻ không có giáo viên.
+                  const deduped = this._dedupeScheduleCardsByIdentity(nextList);
+                  if (changed || deduped.length !== nextList.length) {
+                    this.schedule[day] = deduped;
+                  }
                 });
               },
 
@@ -3954,8 +3981,9 @@
             
               /*
                * Liệt kê các lớp theo đúng thứ tự xuất hiện đầu tiên trong thẻ lịch (không trùng).
-               * Tên lớp nhất quán (đúng tên canonical theo db) được dùng để thay thế catalog.
-               * Ưu tiên trùng khớp exact/normalize/prefix-cut giống normalizeScheduleCardNames.
+               * Giữ nguyên tên lớp có giáo viên đi kèm (vd "EVIC L6 - Lê Thu Hà");
+               * các lớp trần (không có giáo viên) sẽ được đồng bộ theo tên canonical trong db
+               * (exact/normalize/prefix-cut) giống normalizeScheduleCardNames.
                */
               getScheduleCardClassNames() {
                 const names = [];
@@ -3971,6 +3999,8 @@
                 const canonicalize = (rawName) => {
                   const trimmed = String(rawName || "").trim();
                   if (!trimmed) return "";
+                  // Thẻ nhúng tên giáo viên giữ nguyên — không tách lớp/giáo viên ở đây.
+                  if (this._hasEmbeddedTeacher && this._hasEmbeddedTeacher(trimmed)) return trimmed;
                   if (canonical.has(trimmed)) return trimmed;
                   const norm = this.normalizeClassName(trimmed);
                   if (norm && normByCanonical.has(norm)) return normByCanonical.get(norm);
@@ -3999,27 +4029,206 @@
                 return names;
               },
 
+              /*
+               * Tách giáo viên nhúng trong tên lớp.
+               *  - Ưu tiên parseClassHeaderCell (tên GV đầy đủ trong TEACHERS).
+               *  - Nếu không tách được (tên GV ngắn, vd "Thu Hà", "Nhung", "Ngô Hằng"):
+               *    quét các chuỗi từ tên lớp khớp với chuỗi từ của giáo viên
+               *    (contiguous subsequence) và loại bỏ các cụm trùng đó.
+               *  - Nếu sau tách vẫn còn phần tên lớp khác → trả về phần đó; ngược lại giữ nguyên.
+               * KHÔNG gộp lớp với tên giáo viên theo bất kỳ cách nào khác.
+               */
+              _stripTeacherFromClassName(rawName) {
+                const text = String(rawName || "").trim();
+                if (!text) return "";
+                // Ưu tiên parser chặt (tên đầy đủ) — kết quả cleanest.
+                if (typeof this.parseClassHeaderCell === "function") {
+                  const parsed = this.parseClassHeaderCell(text);
+                  if (parsed && parsed.className && String(parsed.className).trim() && String(parsed.className).trim() !== text) {
+                    return String(parsed.className).trim();
+                  }
+                }
+                // Fallback lỏng: tìm mọi chuỗi từ trong tên lớp khớp với chuỗi từ giáo viên.
+                const candidates = (this.TEACHERS || []).map(t => String(t?.name || "").trim()).filter(Boolean);
+                if (!candidates.length) return text;
+                const words = text.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+                if (words.length < 2) return text;
+                const folded = words.map(w => this.fold(w));
+                const teacherWordLists = candidates.map(c => this.fold(c).split(/\s+/).filter(Boolean)).filter(list => list.length);
+                // bestRunAt[i] = độ dài run từ bắt đầu tại i khớp với teacher
+                const bestRunAt = new Array(folded.length).fill(0);
+                for (let i = 0; i < folded.length; i++) {
+                  let bestLen = 0;
+                  for (let len = Math.min(4, folded.length - i); len >= 1; len--) {
+                    const run = folded.slice(i, i + len);
+                    let found = false;
+                    for (const tw of teacherWordLists) {
+                      if (len > tw.length) continue;
+                      for (let j = 0; j + len <= tw.length; j++) {
+                        let ok = true;
+                        for (let k = 0; k < len; k++) if (tw[j + k] !== run[k]) { ok = false; break; }
+                        if (ok) { found = true; break; }
+                      }
+                      if (found) break;
+                    }
+                    if (found) { bestLen = len; break; }
+                  }
+                  bestRunAt[i] = bestLen;
+                }
+                const positions = [];
+                for (let i = 0; i < bestRunAt.length; i++) {
+                  if (bestRunAt[i] > 0) positions.push({ i, len: bestRunAt[i] });
+                }
+                if (!positions.length) return text;
+                positions.sort((a, b) => b.len - a.len || a.i - b.i);
+                const used = new Array(folded.length).fill(false);
+                positions.forEach(({ i, len }) => {
+                  for (let k = i; k < i + len; k++) used[k] = true;
+                });
+                const kept = words.filter((w, i) => !used[i]);
+                const result = kept.join(" ").trim();
+                return result || text;
+              },
+
+              /*
+               * Có giáo viên nhúng trong tên lớp không? (vd "EVIC L6 - Lê Thu Hà" → true)
+               */
+              _hasEmbeddedTeacher(rawName) {
+                const text = String(rawName || "").trim();
+                if (!text) return false;
+                // Giáo viên được nhúng trong tên lớp nếu tên lớp bị tách ra sau khi
+                // loại bỏ giáo viên (tên đầy đủ hoặc tên ngắn gọn).
+                return this._stripTeacherFromClassName(text) !== text;
+              },
+
+              /*
+               * Khoản đồng nhất (identity) của lớp — lấy từ tên đã tách giáo viên.
+               * "EVIC L6" và "EVIC L6 - Lê Thu Hà" → cùng 1 lớp.
+               */
+              _classNameIdentity(rawName) {
+                const base = this._stripTeacherFromClassName(rawName);
+                if (!base) return "";
+                return typeof this.normalizeClassName === "function" ? this.normalizeClassName(base) : base.toLowerCase();
+              },
+
+              /*
+               * Danh sách tên lớp cho dropdown / tab Xếp lớp.
+               * Nếu có 2 tên lớp trùng nhau (cùng 1 lớp nhưng 1 cái có giáo viên, 1 cái không)
+               * → giữ lại lớp CÓ giáo viên, xoá lớp không có giáo viên.
+               */
+              /*
+               * Tách giáo viên khỏi nhãn đã nhúng (vd "EVIC L6 - Lê Thu Hà" → "Lê Thu Hà").
+               * Trả về chuỗi giáo viên (dạng thô) hoặc "" nếu không tách được.
+               */
+              _embeddedTeacherKey(rawName) {
+                const text = String(rawName || "").trim();
+                if (!text) return "";
+                const stripped = this._stripTeacherFromClassName ? this._stripTeacherFromClassName(text) : "";
+                if (!stripped || stripped === text) return "";
+                const rawLower = text.toLowerCase();
+                const strippedLower = stripped.toLowerCase();
+                const idx = rawLower.indexOf(strippedLower);
+                if (idx === -1) return "";
+                let rem = rawLower.slice(idx + strippedLower.length).replace(/^[-\u2013—\s/]+/, "").replace(/[-\u2013—\s/]+$/, "").trim();
+                return rem;
+              },
+
+              dedupeScheduleClassOptions(names) {
+                const byKey = new Map();
+                names.forEach(rawName => {
+                  const trimmed = String(rawName || "").trim();
+                  if (!trimmed) return;
+                  const key = this._classNameIdentity(trimmed);
+                  if (!key) return;
+                  const hasTeacher = this._hasEmbeddedTeacher(trimmed);
+                  if (!byKey.has(key)) byKey.set(key, { embedded: [], bare: [] });
+                  byKey.get(key)[hasTeacher ? "embedded" : "bare"].push(trimmed);
+                });
+                const out = [];
+                // Giữ lại các lớp có giáo viên đi kèm; chỉ giữ các lớp không có giáo viên
+                // khi không có bản có giáo viên cho cùng lớp gốc.
+                byKey.forEach((group) => {
+                  const seen = new Set();
+                  const dedupe = (arr) => arr.filter(name => { if (seen.has(name)) return false; seen.add(name); return true; });
+                  if (group.embedded.length) {
+                    // Cùng lớp gốc + cùng giáo viên → gộp 1 bản; khác giáo viên → giữ riêng.
+                    const seenTeacher = new Map();
+                    group.embedded.forEach(name => {
+                      const t = this._embeddedTeacherKey(name) || "";
+                      const mapKey = t || "~noteacher";
+                      if (!seenTeacher.has(mapKey)) seenTeacher.set(mapKey, name);
+                    });
+                    out.push(...seenTeacher.values());
+                  } else {
+                    // Cùng lớp gốc nếu chỉ có các thẻ trần → giữ lại 1 bản.
+                    out.push(...dedupe(group.bare).slice(0, 1));
+                  }
+                });
+                return out;
+              },
+
+              /*
+               * Tên hiển thị chuẩn của lớp — hiển thị cả tên lớp + giáo viên,
+               * lấy từ dữ liệu các sheet SV→12 (db[data.teacher]), KHÔNG dùng tên lớp từ sheet L.
+               * Ví dụ "GOLD L2+3" + teacher "Thắm" → "GOLD L2+3 Thắm".
+               * Nhãn đã nhúng giáo viên giữ nguyên; lớp không có giáo viên trả về tên trần.
+               */
+              /*
+               * Tên hiển thị chuẩn của lớp — đúng dạng trong các sheet SV→12:
+               * lớp + giáo viên (vd "GOLD L2+3 Thắm", "EVIC L6 - Lê Thu Hà").
+               * KHÔNG dùng tên lớp thô từ sheet L ("E2+3 GOLD", "E6-VIC"...).
+               *  - Nhãn đã nhúng tên giáo viên giữ nguyên (không tách lại).
+               *  - "E<grade><NAME>" (tên sheet L) → đưa về dạng SV→12 ("<NAME> L<grade>").
+               *  - Lớp trần trong db → nối tên giáo viên đi kèm.
+               */
+              getClassDisplayName(rawName) {
+                const raw = String(rawName || "").trim();
+                if (!raw) return "";
+                // Nhãn đã nhúng giáo viên giữ nguyên.
+                if (this._hasEmbeddedTeacher && this._hasEmbeddedTeacher(raw)) return raw;
+                const lookups = [];
+                // Chuyển dạng sheet L "E2+3 GOLD" / "E6-VIC" / "E6 GOOD" → "GOLD L2+3" / "VIC L6" / "GOOD L6".
+                const sheetLMatch = raw.match(/^E(\d{1,2}(?:\+\d{1,2})?)[-\u2013:\s]*([A-Za-z\u00C0-\u024F][\w\s]*?)$/i);
+                if (sheetLMatch) {
+                  const grade = sheetLMatch[1];
+                  const name = String(sheetLMatch[2] || "").trim().toUpperCase();
+                  if (name && grade) lookups.push(`${name} L${grade}`);
+                }
+                lookups.push(raw);
+                const stripped = this._stripTeacherFromClassName ? this._stripTeacherFromClassName(raw) : raw;
+                if (stripped && stripped !== raw) lookups.push(stripped);
+                for (const lookup of lookups) {
+                  let entry = null;
+                  try { entry = this.findClassEntryByName(lookup); } catch (_) { entry = null; }
+                  if (!entry) continue;
+                  const bareName = String((entry[1] && entry[1].name) || entry[0] || "").trim();
+                  if (!bareName) continue;
+                  const teacher = String((entry[1] && entry[1].teacher) || "").trim();
+                  if (raw.toLowerCase() === bareName.toLowerCase() && !teacher) return bareName;
+                  if (!teacher) return bareName;
+                  return `${bareName} ${teacher}`.trim();
+                }
+                return raw;
+              },
+
               initScheduleDropdowns() {
                 /*
-                 * Catalog được thay thế toàn bộ bằng các lớp trong thẻ lịch (canonical) + tên lớp Excel.
-                 * Thẻ lịch trước, Excel bổ sung sau, dedupe — tên trong dropdown/xếp lịch
-                 * luôn giống tên hiển thị trong thẻ lịch, không trùng và không lẫn tên giáo viên.
+                 * Catalog được thay thế toàn bộ bằng các lớp trong thẻ lịch (giữ nguyên văn tên lớp,
+                 * kể cả phần giáo viên nếu có) + tên lớp Excel. Thẻ lịch trước, Excel bổ sung sau,
+                 * dedupe theo lớp gốc: giữ bản CÓ giáo viên đi kèm, xoá bản không có giáo viên đi kèm.
                  */
-                // Catalog được thay thế toàn bộ bằng các lớp trong thẻ lịch (canonical) + tên lớp Excel.
-                // Thẻ lịch trước, Excel bổ sung sau, dedupe — tên trong dropdown/xếp lịch
-                // luôn giống tên hiển thị trong thẻ lịch, không trùng và không lẫn tên giáo viên.
                 const cardClassNames = this.getScheduleCardClassNames();
                 const excelClassNames = this.sortedClassEntries()
                   .map(([classKey, classData]) => String(classData.name || classKey).trim())
                   .filter(Boolean);
-                const seenExactNames = new Set();
-                this.scheduleClassOptions = [];
-                [...cardClassNames, ...excelClassNames].forEach(name => {
-                  const trimmed = String(name || "").trim();
-                  if (!trimmed || seenExactNames.has(trimmed)) return;
-                  seenExactNames.add(trimmed);
-                  this.scheduleClassOptions.push(trimmed);
-                });
+                // Đưa tất cả tên lớp về đúng dạng SV→12 (lớp + giáo viên đi kèm) và không giữ
+                // tên thô từ sheet L ("E2+3 GOLD", "E6-VIC"...). Lớp nhúng giáo viên giữ nguyên.
+                const displayOptions = [...cardClassNames, ...excelClassNames]
+                  .map(name => (this.getClassDisplayName ? this.getClassDisplayName(name) : name))
+                  .filter(Boolean);
+                // Loại trùng tên lớp (cùng 1 lớp nhưng khác chỗ): giữ lại lớp có giáo viên đi kèm,
+                // xoá lớp không có giáo viên đi kèm.
+                this.scheduleClassOptions = this.dedupeScheduleClassOptions(displayOptions);
               },
             
               normalizeClassName(value) {
@@ -4226,11 +4435,33 @@
                 const requestedItem = (this.schedule[day] || []).find(item => item.uid === openUid);
                 if (requestedItem) this.expandedScheduleCards.add(requestedItem.uid);
                 this.sundaySessionFilter = day === "cn"
-                  ? (requestedItem ? (this.parseStartHour(requestedItem.time) >= 12 ? "chieu" : "sang") : "sang")
+                  ? (requestedItem ? (this.parseStartHour(requestedItem.time) >= 12 ? "chieu" : "sang") : this.todaySundaySessionKey())
                   : "";
+                // Nhảy từ thứ khác → thứ Chủ nhật lại: cho phép tự chuyển sang buổi sáng/chiều theo giờ.
+                this._sundaySessionManual = false;
                 this.dom.scheduleDayTabs.querySelectorAll("[data-schedule-day]").forEach(button => {
                   button.classList.toggle("active", button.dataset.scheduleDay === day);
                 });
+                this.renderSchedule();
+              },
+
+              // Buổi sáng trước 12h, buổi chiều từ 12h trở đi — theo giờ hiện tại.
+              todaySundaySessionKey(date = new Date()) {
+                return date.getHours() < 12 ? "sang" : "chieu";
+              },
+
+              // Đổi buổi sáng/chiều của thứ Chủ nhật theo giờ hiện tại (chỉ khi người dùng chưa chọn tay).
+              // Bỏ qua khi người dùng đang mở form/ghi chú để không cướp quyền nhập liệu giữa chừng.
+              autoApplySundaySession() {
+                if (this.currentScheduleDay !== "cn") return;
+                if (this._sundaySessionManual) return;
+                if (this.expandedScheduleCards.size || this.openScheduleAddForms.size || this.openScheduleEditForms.size) return;
+                const auto = this.todaySundaySessionKey();
+                if (this.sundaySessionFilter === auto) return;
+                this.sundaySessionFilter = auto;
+                this.expandedScheduleCards.clear();
+                this.openScheduleAddForms.clear();
+                this.openScheduleEditForms.clear();
                 this.renderSchedule();
               },
 
@@ -4263,6 +4494,8 @@
               startDayWatcher() {
                 const check = () => {
                   if (document.hidden) return;
+                  // Tự chuyển sang buổi sáng/chiều của thứ Chủ nhật theo giờ hiện tại (không chờ sang ngày mới).
+                  this.autoApplySundaySession();
                   const newDay = this.todayDayStampValue() !== this.todayDayStamp;
                   const newWeek = this.weekStampValue() !== this.meta.attendanceWeekKey;
                   if (!newDay && !newWeek) return;
@@ -4541,6 +4774,8 @@
               // Bấm buổi sáng/chiều để chuyển sang buổi đó — không còn chế độ hiện cả ngày.
               setSundaySessionFilter(session) {
                 if (this.currentScheduleDay !== "cn") return;
+                // Người dùng chọn tay → khóa tự động chuyển buổi theo giờ (reset khi quay về Chủ nhật hoặc sang thứ khác).
+                this._sundaySessionManual = true;
                 // Không còn chế độ "hiện cả ngày": buổi chiều đổi sang buổi chiều, buổi sáng đổi sang buổi sáng.
                 this.sundaySessionFilter = session;
                 this.expandedScheduleCards.clear();
@@ -4594,6 +4829,9 @@
                 const now = Date.now();
                 if (this._lastRenderSchedule && (now - this._lastRenderSchedule) < 1000) return;
                 this._lastRenderSchedule = now;
+                // Đồng bộ lại danh sách lớp trước khi vẽ (dropdown/thẻ luôn phản ánh đúng
+                // các lớp hiện có trong thẻ lịch + db, tên đúng SV→12 kèm giáo viên).
+                if (typeof this.initScheduleDropdowns === "function") this.initScheduleDropdowns();
                 // Nút "Thêm thẻ lớp" chỉ xuất hiện khi đã mở khóa chế độ sửa lịch.
                 // Nút "Xóa ngày" luôn hiển thị ở chế độ Trợ giảng (bấm vào sẽ yêu cầu nhập mật khẩu quản lý).
                 if (this.dom.addScheduleCardBtn) this.dom.addScheduleCardBtn.hidden = !this.scheduleEditingUnlocked();
@@ -5023,27 +5261,34 @@
               renderXepLopPanel() {
                 const container = this.dom.scheduleContainer;
                 if (!container) return;
+                // Đồng bộ danh sách lớp của tab Xếp lớp với db + thẻ lịch HIỆN TẠI.
+                if (typeof this.initScheduleDropdowns === "function") this.initScheduleDropdowns();
                 const order = Object.keys(this.SCHEDULE_DAYS);
                 const today = this.todayScheduleDayKey();
                 const allowEdit = this.scheduleEditingUnlocked();
                 const rawExcelNames = (this.scheduleClassOptions || [])
                   .map(name => String(name || "").trim())
                   .filter(Boolean);
-                // Loại bỏ theo tên chính xác (KHÔNG theo normalize) để khỏi bỏ nhầm "CAN - L11".
-                // Loại: "WIN-L10", "CAN-L11" (dạng trần) và "WONDER".
-                const excludedNames = new Set(["win-l10", "can-l11", "wonder"]);
+                // Loại bỏ theo tên lớp GỐC (đã bỏ giáo viên đi kèm), cả 2 phía được
+                // chuẩn hoá để "CAN-L11", "CAN L11 Thu Hà", "CAN L11" ... đều bị loại.
+                const normExcludeKey = s => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+                const excludedNames = new Set(["win-l10", "can-l11", "wonder"].map(normExcludeKey));
                 const afterExclusion = rawExcelNames.filter(raw => {
-                  const key = String(raw || "").trim().toLowerCase();
+                  const rawTrimmed = String(raw || "").trim();
+                  if (!rawTrimmed) return false;
+                  const bare = this._stripTeacherFromClassName ? this._stripTeacherFromClassName(rawTrimmed) : rawTrimmed;
+                  const key = normExcludeKey(bare || rawTrimmed);
                   return !excludedNames.has(key);
                 });
                 // Lớp OCEAN / CAN / BLUE / WIN xếp xuống dưới cùng trong tất cả các Thứ.
                 const PINNED_BOTTOM = new Set(["ocean", "can", "blue", "win"]);
                 const isPinnedBottom = name => String(name || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).some(tok => PINNED_BOTTOM.has(tok));
                 // Chỉ giữ các lớp có giáo viên — lớp không có giáo viên bị bỏ khỏi tab Xếp lớp.
+                // Lớp ghim (OCEAN/CAN/BLUE/WIN) được giữ lại kể cả khi chưa có giáo viên.
                 // Sắp xếp theo số lớp (cấp/grade) tăng dần từ 1 đến 12, lớp không có grade xếp cuối cùng.
-                // Lớp ghim xuống dưới cùng (OCEAN/CAN/BLUE/WIN) luôn nằm dưới tất cả các lớp khác.
-                const excelNames = afterExclusion
-                  .filter(name => this.classHasTeacher(name))
+                // Lớp ghim xuống dưới cùng luôn nằm dưới tất cả các lớp khác.
+                // Gộp các bản trùng tên lớp (cùng lớp gốc): giữ bản CÓ giáo viên.
+                const excelNames = this.dedupeScheduleClassOptions(afterExclusion.filter(name => isPinnedBottom(name) || this.classHasTeacher(name)))
                   .slice()
                   .sort((a, b) => {
                     const pinned = (isPinnedBottom(a) ? 1 : 0) - (isPinnedBottom(b) ? 1 : 0);
@@ -5057,12 +5302,15 @@
                   });
                 const excelNameSet = new Set(excelNames);
                 const hiddenCount = rawExcelNames.length - excelNames.length;
+                const excelIdentitySet = new Set(excelNames.map(n => this._classNameIdentity(n)));
                 const totalScheduled = order.reduce((sum, day) => {
                   const list = Array.isArray(this.schedule?.[day]) ? this.schedule[day] : [];
                   const dayClasses = new Set();
                   list.forEach(item => {
                     const n = String(item?.lopName || "").trim();
-                    if (n && excelNameSet.has(n)) dayClasses.add(n);
+                    if (!n) return;
+                    const id = this._classNameIdentity(n);
+                    if (id && excelIdentitySet.has(id)) dayClasses.add(id);
                   });
                   return sum + dayClasses.size;
                 }, 0);
@@ -5115,21 +5363,76 @@
                 order.forEach(day => {
                   const label = this.SCHEDULE_DAYS[day];
                   const list = Array.isArray(this.schedule?.[day]) ? this.schedule[day] : [];
-                  const scheduled = new Set(list.map(item => String(item?.lopName || "").trim()).filter(name => name && excelNameSet.has(name)));
+                  const scheduled = new Set(list.map(item => String(item?.lopName || "").trim()).filter(name => name && excelNameSet.has(name)).map(name => this._classNameIdentity(name)).filter(Boolean));
                   const isToday = day === today;
                   html += `<section class="xep-lop-day${isToday ? " is-today" : ""}" data-day="${day}">`;
                   html += `<header class="xep-lop-day-head"><span class="xep-lop-day-name">${this.esc(label)}${isToday ? '<span class="xep-lop-today-badge">Hôm nay</span>' : ""}</span><span class="xep-lop-day-count">${scheduled.size}/${excelNames.length} lớp</span></header>`;
-                  html += `<div class="xep-lop-class-list">`;
-                  excelNames.forEach(name => {
-                    const on = scheduled.has(name);
-                    const studentCount = this._xepLopClassStudentCount(name);
-                    html += `<button type="button" class="xep-lop-class-btn${on ? " is-on" : ""}" data-day="${day}" data-class="${this.esc(name)}" ${allowEdit ? "" : "disabled"} title="${on ? "Gỡ lớp khỏi ngày này" : "Xếp lớp vào ngày này"}" aria-pressed="${on ? "true" : "false"}">`;
-                    html += `<span class="xep-lop-class-icon">${on ? "✓" : "➕"}</span>`;
-                    html += `<span class="xep-lop-class-name">${this.esc(name)}</span>`;
-                    html += `<span class="xep-lop-student-chip">${studentCount} HS</span>`;
-                    html += `</button>`;
-                  });
-                  html += `</div>`;
+                  if (day === "cn") {
+                    // Chủ nhật — xếp lớp theo Buổi sáng / Buổi chiều trong cùng 1 khung (2 khung con).
+                    const sundayByIdentity = new Map();
+                    list.forEach(item => {
+                      const n = String(item && item.lopName || "").trim();
+                      if (!n) return;
+                      const id = this._classNameIdentity(n);
+                      if (!id) return;
+                      if (!sundayByIdentity.has(id)) sundayByIdentity.set(id, []);
+                      sundayByIdentity.get(id).push(item);
+                    });
+                    const sundayCardSession = card => {
+                      const startHour = this.parseStartHour(card && card.time);
+                      if (startHour === null) return null; // chưa rõ giờ → thuộc cả hai buổi
+                      return startHour < 12 ? "sang" : "chieu";
+                    };
+                    const sundaySessionsOf = name => {
+                      const id = this._classNameIdentity(name);
+                      const cards = sundayByIdentity.get(id) || [];
+                      if (!cards.length) return new Set(["sang", "chieu"]);
+                      const set = new Set();
+                      cards.forEach(card => {
+                        const s = sundayCardSession(card);
+                        if (s === null) { set.add("sang"); set.add("chieu"); return; }
+                        set.add(s);
+                      });
+                      return set;
+                    };
+                    const sundayIsOnIn = (name, session) => {
+                      const id = this._classNameIdentity(name);
+                      const cards = sundayByIdentity.get(id) || [];
+                      return cards.some(card => {
+                        const s = sundayCardSession(card);
+                        return s === null || s === session;
+                      });
+                    };
+                    const sundayButton = (name, session, on) => {
+                      const studentCount = this._xepLopClassStudentCount(name);
+                      return `<button type="button" class="xep-lop-class-btn${on ? " is-on" : ""}" data-day="cn" data-session="${session}" data-class="${this.esc(name)}" ${allowEdit ? "" : "disabled"} title="${on ? "Gỡ lớp khỏi ngày này" : "Xếp lớp vào ngày này"}" aria-pressed="${on ? "true" : "false"}">`
+                        + `<span class="xep-lop-class-icon">${on ? "✓" : "➕"}</span>`
+                        + `<span class="xep-lop-class-name">${this.esc(name)}</span>`
+                        + `<span class="xep-lop-student-chip">${studentCount} HS</span></button>`;
+                    };
+                    const sundaySang = excelNames.filter(name => sundaySessionsOf(name).has("sang"));
+                    const sundayChieu = excelNames.filter(name => sundaySessionsOf(name).has("chieu"));
+                    html += `<div class="xep-lop-session-grid">`;
+                    html += `<div class="xep-lop-session"><div class="xep-lop-session-label"><span class="xep-lop-session-icon">🌅</span> Buổi sáng <span class="xep-lop-session-count">${sundaySang.filter(n => sundayIsOnIn(n, "sang")).length}/${sundaySang.length}</span></div><div class="xep-lop-class-list">`;
+                    sundaySang.forEach(name => { html += sundayButton(name, "sang", sundayIsOnIn(name, "sang")); });
+                    html += `</div></div>`;
+                    html += `<div class="xep-lop-session"><div class="xep-lop-session-label"><span class="xep-lop-session-icon">🌆</span> Buổi chiều <span class="xep-lop-session-count">${sundayChieu.filter(n => sundayIsOnIn(n, "chieu")).length}/${sundayChieu.length}</span></div><div class="xep-lop-class-list">`;
+                    sundayChieu.forEach(name => { html += sundayButton(name, "chieu", sundayIsOnIn(name, "chieu")); });
+                    html += `</div></div>`;
+                    html += `</div>`;
+                  } else {
+                    html += `<div class="xep-lop-class-list">`;
+                    excelNames.forEach(name => {
+                      const on = scheduled.has(this._classNameIdentity(name));
+                      const studentCount = this._xepLopClassStudentCount(name);
+                      html += `<button type="button" class="xep-lop-class-btn${on ? " is-on" : ""}" data-day="${day}" data-class="${this.esc(name)}" ${allowEdit ? "" : "disabled"} title="${on ? "Gỡ lớp khỏi ngày này" : "Xếp lớp vào ngày này"}" aria-pressed="${on ? "true" : "false"}">`;
+                      html += `<span class="xep-lop-class-icon">${on ? "✓" : "➕"}</span>`;
+                      html += `<span class="xep-lop-class-name">${this.esc(name)}</span>`;
+                      html += `<span class="xep-lop-student-chip">${studentCount} HS</span>`;
+                      html += `</button>`;
+                    });
+                    html += `</div>`;
+                  }
                   html += `</section>`;
                 });
 
@@ -5177,8 +5480,11 @@
                   btn.addEventListener("click", () => {
                     const day = String(btn.dataset.day || "").trim();
                     const className = String(btn.dataset.class || "").trim();
+                    const session = String(btn.dataset.session || "").trim();
                     if (!day || !className || !this.SCHEDULE_DAYS[day]) return;
-                    this.toggleXepLopClass(day, className);
+                    this.toggleXepLopClass(day, className, session);
+                    // Vẽ lại ngay để phản hồi tức thời (commitSchedule có thểbị làm chậm bởi nút re-render khác).
+                    if (this.currentScheduleDay === "xepLop") this.renderXepLopPanel();
                   });
                 });
                 const defaultBtn = container.querySelector("#xepLopDefaultBtn");
@@ -5198,28 +5504,56 @@
               /*
                * Thêm / gỡ 1 lớp khỏi đúng 1 ngày.
                */
-              toggleXepLopClass(day, className) {
+              /*
+               * Chọn/bỏ lớp khỏi ngày trong tab Xếp lớp.
+               * --day: thứ. --className: tên lớp. --session (chỉ Chủ nhật): "sang" | "chieu"
+               *   → trong buổi đó: gỡ các thẻ của lớp nếu có, hoặc thêm thẻ với ca học tương ứng
+               *   (sáng → "8h00 - 9h30", chiều → "16h00 - 17h30").
+               * Khác ngày Chủ nhật / không có session → hành vi cũ (thêm thẻ nháp không ca học).
+               */
+              toggleXepLopClass(day, className, session) {
                 if (!this.scheduleEditingUnlocked()) return;
                 if (!this.SCHEDULE_DAYS[day]) return;
                 const name = String(className || "").trim();
                 if (!name) return;
+                const wantSession = session === "sang" || session === "chieu" ? session : "";
                 const list = Array.isArray(this.schedule?.[day]) ? this.schedule[day] : [];
-                const existing = list.find(item => item && String(item.lopName || "").trim() === name);
-                if (existing) {
-                  // Đã xếp vào ngày này -> hỏi rồi gỡ (kèm cảnh báo nếu có điểm danh).
-                  const hasMarks = this.cardHasMarks(existing);
-                  if (hasMarks && !confirm(`Lớp "${name}" ở ${this.SCHEDULE_DAYS[day]} đang có điểm danh. Gỡ lớp sẽ mất dữ liệu điểm danh của thẻ này. Bạn vẫn muốn gỡ?`)) {
+                const wantIdentity = this._classNameIdentity(name);
+                const cardMatchesSession = card => {
+                  if (!wantSession) return true;
+                  const startHour = this.parseStartHour(card && card.time);
+                  if (startHour === null) return true; // chưa rõ giờ → thuộc cả hai buổi
+                  return wantSession === "sang" ? startHour < 12 : startHour >= 12;
+                };
+                const matching = list.filter(item => item && this._classNameIdentity(item?.lopName) === wantIdentity && cardMatchesSession(item));
+                if (matching.length) {
+                  // Đã xếp vào buổi/ngày này -> hỏi rồi gỡ (kèm cảnh báo nếu có điểm danh).
+                  const hasMarks = matching.some(item => this.cardHasMarks(item));
+                  if (hasMarks && !confirm(`Lớp "${name}" ở ${this.SCHEDULE_DAYS[day]}${wantSession ? ` — buổi ${wantSession === "sang" ? "sáng" : "chiều"}` : ""} đang có điểm danh. Gỡ lớp sẽ mất dữ liệu điểm danh của thẻ này. Bạn vẫn muốn gỡ?`)) {
                     return;
                   }
-                  this.schedule[day] = list.filter(entry => entry !== existing);
-                  this.expandedScheduleCards.delete(existing.uid);
-                  this.openScheduleAddForms.delete(existing.uid);
-                  this.openScheduleEditForms.delete(existing.uid);
+                  const matchSet = new Set(matching);
+                  this.schedule[day] = list.filter(item => !matchSet.has(item));
+                  matching.forEach(item => {
+                    this.expandedScheduleCards.delete(item.uid);
+                    this.openScheduleAddForms.delete(item.uid);
+                    this.openScheduleEditForms.delete(item.uid);
+                  });
                   this._hasPendingAdminScheduleEdit = true;
                   this.commitSchedule(`Đã gỡ lớp "${name}" khỏi ${this.SCHEDULE_DAYS[day]}.`);
                   return;
                 }
-                this.addScheduleCardForDay(day, name);
+                if (!wantSession) {
+                  this.addScheduleCardForDay(day, name);
+                  return;
+                }
+                // Thêm lớp vào buổi của Chủ nhật — gán ca học đúng buổi.
+                const newCard = this.createDraftScheduleCard(day, name);
+                newCard.time = wantSession === "sang" ? "8h00 - 9h30" : "16h00 - 17h30";
+                if (!Array.isArray(this.schedule[day])) this.schedule[day] = [];
+                this.schedule[day] = [...this.schedule[day], newCard];
+                this._hasPendingAdminScheduleEdit = true;
+                this.commitSchedule(`Đã thêm lớp "${name}" vào ${this.SCHEDULE_DAYS[day]} — buổi ${wantSession === "sang" ? "sáng" : "chiều"}. Hãy chọn giáo viên trong thẻ.`);
               },
 
               /*
@@ -5256,6 +5590,70 @@
                 return { className: prefix, teacher: best.name };
               },
 
+              /*
+               * Gộp các thẻ trùng tên lớp trong cùng 1 ngày:
+               *  - Nếu có ≥1 thẻ có giáo viên đi kèm và ≥1 thẻ không có giáo viên (cùng lớp gốc)
+               *    → giữ thẻ CÓ giáo viên, xoá thẻ không có giáo viên.
+               *  - Nếu có nhiều thẻ cùng tên lớp gốc + cùng tầng + cùng ca nhưng giữ nguyên bản đầu tiên
+               *    (không tách nhánh) → giữ duy nhất bản đầu tiên.
+               *  - Thẻ không có tên lớp → giữ nguyên.
+               * Trả về danh sách thẻ đã gộp (không ghi đè).
+               */
+              _dedupeScheduleCardsByIdentity(list) {
+                if (!Array.isArray(list) || !list.length) return list;
+                const identityOf = rawName => {
+                  const trimmed = String(rawName ?? "").trim();
+                  if (!trimmed) return "";
+                  return this._classNameIdentity ? this._classNameIdentity(trimmed) : (trimmed.toLowerCase());
+                };
+                const hasEmbeddedTeacher = (rawName) => {
+                  const trimmed = String(rawName ?? "").trim();
+                  if (!trimmed) return false;
+                  return this._hasEmbeddedTeacher ? this._hasEmbeddedTeacher(trimmed) : false;
+                };
+                const groupByBase = new Map(); // base identity -> array of indexes in `list`
+                list.forEach((card, idx) => {
+                  if (!card) return;
+                  const base = identityOf(card.lopName);
+                  if (!base) return;
+                  if (!groupByBase.has(base)) groupByBase.set(base, []);
+                  groupByBase.get(base).push(idx);
+                });
+                const dropIndexes = new Set();
+                groupByBase.forEach((idxs, base) => {
+                  const embedded = idxs.filter(idx => hasEmbeddedTeacher(list[idx].lopName));
+                  const bare = idxs.filter(idx => !hasEmbeddedTeacher(list[idx].lopName));
+                  if (embedded.length && bare.length) {
+                    // Cùng lớp — thẻ có giáo viên đi kèm giữ nguyên, thẻ không có giáo viên xoá.
+                    bare.forEach(idx => dropIndexes.add(idx));
+                  }
+                  // Các thẻ có giáo viên đi kèm: giữ nguyên (kể cả trùng tên hoặc trùng ca).
+                });
+                // Loại trùng hoàn toàn: cùng tên đầy đủ + cùng tầng + cùng ca trong ngày.
+                const seenKeys = new Set();
+                // Trần + trần trùng lớp gốc → chỉ giữ bản đầu tiên.
+                const bareSeen = new Map(); // base -> first index kept
+                list.forEach((card, idx) => {
+                  if (!card) return;
+                  if (dropIndexes.has(idx)) return;
+                  const base = identityOf(card.lopName);
+                  if (!base) return;
+                  if (hasEmbeddedTeacher(card.lopName)) return; // bản có giáo viên giữ nguyên
+                  if (bareSeen.has(base)) { dropIndexes.add(idx); return; }
+                  bareSeen.set(base, idx);
+                });
+                list.forEach((card, idx) => {
+                  if (!card) return;
+                  if (dropIndexes.has(idx)) return;
+                  const rawName = String(card.lopName ?? "").trim();
+                  if (!rawName) return;
+                  const key = [rawName.toLowerCase(), String(card.floor ?? "").trim(), String(card.building ?? "").trim(), String(card.time ?? "").trim()].join("|");
+                  if (seenKeys.has(key)) { dropIndexes.add(idx); return; }
+                  seenKeys.add(key);
+                });
+                return list.filter((card, idx) => !dropIndexes.has(idx));
+              },
+
               applyScheduleFromSheetL(workbook) {
                 const summary = { found: false, added: 0, skipped: 0, days: {}, noTeacher: 0, noTeacherNames: [], unmatched: [] };
                 if (!workbook || !Array.isArray(workbook.SheetNames) || !workbook.Sheets) return summary;
@@ -5281,6 +5679,20 @@
                 const getCell = (colIdx, rowIdx) => {
                   const ref = XLSX.utils.encode_cell({ c: colIdx, r: rowIdx });
                   return ws[ref] || null;
+                };
+
+                // Sheet L không được tách tên GV khỏi ô lớp: giữ nguyên tên lớp đầy đủ
+                // (gồm giáo viên nếu có) và chỉ đối chiếu để biết lớp đó có tồn tại trong catalogue.
+                // Tên lớp đầy đủ được dùng nguyên văn làm lopName của thẻ; tên lớp gốc vẫn được
+                // dùng để đối chiếu với danh sách lớp Excel (chỉ phục vụ thống kê unmatched, không gộp tên).
+                const normalizeCardKey = rawName => {
+                  const cleaned = String(rawName ?? "").trim();
+                  if (!cleaned) return "";
+                  return typeof this.normalizeClassName === "function" ? this.normalizeClassName(cleaned) : cleaned.toLowerCase();
+                };
+                const cardBaseKey = rawName => {
+                  const identity = this._classNameIdentity ? this._classNameIdentity(rawName) : "";
+                  return identity || normalizeCardKey(rawName);
                 };
 
                 const getCellValue = (cell) => {
@@ -5358,33 +5770,61 @@
                     return;
                   }
 
-                  // Đối chiều tên lớp với dropdown tên lớp trong thẻ xếp lịch (danh sách lớp Excel).
-                  // Ưu tiên khớp chính xác (không phân biệt hoa/thường) hoặc khớp theo dấu chấm/số —
+                  // Đối chiếu tên lớp với dropdown tên lớp trong thẻ xếp lịch (danh sách lớp Excel).
+                  // Ưu tiên khớp chính xác (không phân biệt hoa/thường) hoặc khớp normalize —
                   // KHÔNG dùng fuzzy để tránh nhầm lớp (vd "E8-HIGH" không được tính như "E8-HIGH (Lại)").
-                  const cellKey = String(cellText || "").trim();
-                  const cellKeyNorm = typeof this.normalizeClassName === "function" ? this.normalizeClassName(cellKey) : cellKey.toLowerCase();
+                  // Ô lớp trong Sheet L có thể kèm tên GV → vẫn khớp bằng tên đã tách GV, nhưng KHÔNG tách tên thật hàm.
+                  // Thẻ lịch giữ nguyên văn ô lớp (tên đầy đủ).
+                  const rawCellKey = String(cellText || "").trim();
+                  if (!rawCellKey) return;
+                  const rawCellNorm = typeof this.normalizeClassName === "function" ? this.normalizeClassName(rawCellKey) : rawCellKey.toLowerCase();
+                  const strippedCell = this._stripTeacherFromClassName ? this._stripTeacherFromClassName(rawCellKey) : rawCellKey;
+                  const strippedCellNorm = typeof this.normalizeClassName === "function" ? this.normalizeClassName(strippedCell) : strippedCell.toLowerCase();
                   let canonicalName = "";
                   for (const [key, data] of Object.entries(this.db || {})) {
                     const name = String((data && data.name) || key || "").trim();
                     if (!name) continue;
-                    if (name.toLowerCase() === cellKey.toLowerCase()) { canonicalName = name; break; }
-                    if (typeof this.normalizeClassName === "function" && this.normalizeClassName(name) === cellKeyNorm) { canonicalName = name; break; }
+                    if (name.toLowerCase() === rawCellKey.toLowerCase()) { canonicalName = name; break; }
+                    if (typeof this.normalizeClassName === "function" && this.normalizeClassName(name) === rawCellNorm) { canonicalName = name; break; }
+                  }
+                  // Fallback: đối chiếu bằng tên đã tách giáo viên (chỉ để biết lớp có tồn tại, không dùng làm tên thẻ).
+                  if (!canonicalName && strippedCell && strippedCell !== rawCellKey) {
+                    for (const [key, data] of Object.entries(this.db || {})) {
+                      const name = String((data && data.name) || key || "").trim();
+                      if (!name) continue;
+                      if (name.toLowerCase() === strippedCell.toLowerCase()) { canonicalName = name; break; }
+                      if (typeof this.normalizeClassName === "function" && this.normalizeClassName(name) === strippedCellNorm) { canonicalName = name; break; }
+                    }
+                  }
+                  // Thẻ lịch phải hiển thị đúng dạng SV→12 (lớp + giáo viên đi kèm) — không giữ
+                  // tên thô từ sheet L ("E2+3 GALAXY", "E6-VIC"...). Đối chiếu theo canonicalName nêu
+                  // ở trên hoặc giải qua getClassDisplayName (vd "E2+3 GALAXY" → "GALAXY L2+3 Thắm").
+                  const sheetLName = rawCellKey;
+                  let resolvedName = "";
+                  if (canonicalName && typeof this.getClassDisplayName === "function") {
+                    resolvedName = this.getClassDisplayName(canonicalName);
+                  }
+                  if (!resolvedName && typeof this.getClassDisplayName === "function") {
+                    const display = this.getClassDisplayName(sheetLName);
+                    if (display && display !== sheetLName) resolvedName = display;
                   }
                   // Không khớp danh sách lớp trong dropdown → bỏ qua để tránh thẻ "(tùy chỉnh)" sai lệch.
-                  if (!canonicalName) {
+                  if (!resolvedName) {
                     summary.unmatched = summary.unmatched || [];
-                    summary.unmatched.push(`${cellKey} · ${this.SCHEDULE_DAYS[day]}`);
+                    summary.unmatched.push(`${rawCellKey} · ${this.SCHEDULE_DAYS[day]}`);
                     return;
                   }
-                  const name = canonicalName;
+                  const name = resolvedName;
 
                   // Không thêm bản trùng hoàn toàn (cùng lớp + cùng tầng + cùng ca) trong ngày này.
                   // Cho phép cùng một lớp xuất hiện nhiều lần trong một thứ nhưng ở tầng/ca khác nhau,
                   // và trả lại file cũ khi nạp lại.
+                  // Đơn vị so trùng là tên lớp CỐT LÕI (đã loại giáo viên) — "GOLD L2+3" và "GOLD L2+3 Thắm"
+                  // tính là trùng, không tạo hai bản.
                   const list = Array.isArray(this.schedule?.[day]) ? this.schedule[day] : [];
-                  const wantNorm = typeof this.normalizeClassName === "function" ? this.normalizeClassName(name) : name.trim().toLowerCase();
+                  const wantKey = cardBaseKey(name);
                   const isDup = list.some(card =>
-                    (typeof this.normalizeClassName === "function" ? this.normalizeClassName(card?.lopName) : String(card?.lopName || "").trim().toLowerCase()) === wantNorm
+                    cardBaseKey(card?.lopName) === wantKey
                     && String(card?.floor || "").trim() === String(floor || "").trim()
                     && String(card?.building || "").trim() === String(building || "").trim()
                     && String(card?.time || "").trim() === String(time || "").trim()
@@ -5406,10 +5846,71 @@
                   summary.days[day] = (summary.days[day] || 0) + 1;
                 });
 
+                // Gộp các thẻ trùng lớp trong cùng ngày: giữ thẻ CÓ giáo viên, xoá thẻ không có giáo viên.
+                Object.keys(this.SCHEDULE_DAYS).forEach(day => {
+                  const list = Array.isArray(this.schedule?.[day]) ? this.schedule[day] : [];
+                  if (!list.length) return;
+                  const deduped = this._dedupeScheduleCardsByIdentity(list);
+                  if (deduped.length !== list.length) {
+                    this.schedule[day] = deduped;
+                    this._hasPendingAdminScheduleEdit = true;
+                  }
+                });
                 if (summary.added > 0) {
                   this._hasPendingAdminScheduleEdit = true;
                 }
                 return summary;
+              },
+
+              /*
+               * Xoá toàn bộ các lớp không có tên giáo viên (giữ lại 4 lớp ghim BLUE/WIN-L10/OCEAN/CAN
+               * và mọi lớp có giáo viên đi kèm trong tên lớp, trong dữ liệu lớp, hoặc trong thẻ lịch).
+               * Xoá cả kho db + các thẻ lịch trong tất cả các thứ — không gộp/ghi đè tên lớp.
+               * Trả về { deletedDb, removedCards, deletedDbNames, removedCardNames }.
+               */
+              applyClassPolicy() {
+                const PINNED_BOTTOM = new Set(["ocean", "can", "blue", "win"]);
+                const isPinned = name => String(name || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).some(tok => PINNED_BOTTOM.has(tok));
+                const isAllowed = name => {
+                  const trimmed = String(name || "").trim();
+                  if (!trimmed) return false;
+                  return isPinned(trimmed) || this.classHasTeacher(trimmed);
+                };
+
+                const db = this.db || {};
+                const deletedDbNames = [];
+                const before = Object.keys(db).length;
+                Object.keys(db).forEach(key => {
+                  const data = db[key];
+                  const name = String((data && data.name) || key || "").trim();
+                  if (!isAllowed(name)) {
+                    deletedDbNames.push(name || key);
+                    delete db[key];
+                  }
+                });
+                const deletedDb = before - Object.keys(db).length;
+
+                // Xoá thẻ lịch thuộc lớp bị xoá. Thẻ nháp chưa gắn lớp (lopName rỗng) được giữ nguyên.
+                let removedCards = 0;
+                const removedCardNames = [];
+                Object.keys(this.schedule || {}).forEach(day => {
+                  const list = Array.isArray(this.schedule[day]) ? this.schedule[day] : [];
+                  if (!list.length) return;
+                  const kept = [];
+                  list.forEach(card => {
+                    const name = String(card && card.lopName || "").trim();
+                    if (!name) { kept.push(card); return; }
+                    if (isAllowed(name)) { kept.push(card); return; }
+                    removedCards++;
+                    if (removedCardNames.length < 8) removedCardNames.push(name);
+                  });
+                  this.schedule[day] = kept;
+                });
+
+                if (deletedDb > 0 || removedCards > 0) {
+                  this._hasPendingAdminScheduleEdit = true;
+                }
+                return { deletedDb, removedCards, deletedDbNames, removedCardNames };
               },
 
               /*
@@ -8210,6 +8711,17 @@
                               // (Nếu muốn giữ dữ liệu cũ thì dùng phanNhomBackup[name])
                             }
                           });
+
+                          // ═══════════════════════════════════════════════════════════
+                          //  CHÍNH SÁCH Lớp: xoá tất cả lớp KHÔNG có giáo viên đi kèm
+                          //  (giữ lại 4 lớp ghim BLUE / WIN-L10 / OCEAN / CAN và mọi lớp có giáo viên).
+                          //  Xoá khỏi kho db + các thẻ lịch; dropdown/tab Xếp lớp sẽ đồng bộ lại
+                          //  qua initScheduleDropdowns() bên dưới.
+                          // ═══════════════════════════════════════════════════════════
+                          const policyResult = app.applyClassPolicy();
+                          // Đồng bộ lại tên các lớp lịch (sheet L → SV→12, kèm giáo viên).
+                          app.normalizeScheduleCardNames();
+
                           // Reset cache Firebase của database học sinh (TUYỆT ĐỐI KHÔNG tự tạo thẻ lịch hay ghi đè lịch học khi nạp Excel)
                           app._lastSavedPayload = "";
                           // Lưu ngay vào localStorage để F5 không bị mất
@@ -8300,16 +8812,26 @@
                               : `Sheet "L": không có lớp mới để xếp (bỏ qua ${sheetLSummary.skipped} lớp đã có sẵn).`)
                             : "";
                           const sheetLNotes = [];
+                          const removedPolicy = [];
+                          if (policyResult && policyResult.deletedDb > 0) {
+                            removedPolicy.push(`Đã xoá ${policyResult.deletedDb} lớp không có giáo viên (${policyResult.deletedDbNames.slice(0, 6).join(", ")}${policyResult.deletedDbNames.length > 6 ? " …" : ""}).`);
+                          }
+                          if (policyResult && policyResult.removedCards > 0) {
+                            removedPolicy.push(`Đã xoá ${policyResult.removedCards} thẻ lịch của lớp không có giáo viên (${policyResult.removedCardNames.slice(0, 6).join(", ")}${policyResult.removedCardNames.length > 6 ? " …" : ""}).`);
+                          }
                           if (sheetLSummary && sheetLSummary.unmatched && sheetLSummary.unmatched.length) {
                             sheetLNotes.push(`Không khớp danh sách lớp trong thẻ xếp lịch: ${sheetLSummary.unmatched.join(", ")} — đã bỏ qua.`);
                           }
                           if (sheetLSummary && sheetLSummary.noTeacher) {
                             sheetLNotes.push(`Bỏ qua ${sheetLSummary.noTeacher} ô không có tên giáo viên: ${sheetLSummary.noTeacherNames.slice(0, 6).join(", ")}${sheetLSummary.noTeacherNames.length > 6 ? " …" : ""}.`);
                           }
+                          if (removedPolicy.length) {
+                            sheetLNotes.push(removedPolicy.join(" "));
+                          }
                           const sheetLNotesLine = sheetLNotes.length ? `\n${sheetLNotes.join(" ")}` : "";
                           app.dom.fileStatus.textContent =
                             `✅ Tổng cộng ${totalStudentsCount} học sinh từ các sheet ${[...existingSheetNames].join(", ")}, ` +
-                            `${Object.keys(importedDatabase).length} lớp. ${firebaseMessage}.${phanNhomSummary}\n${sheetSummary}` +
+                            `${Object.keys(app.db || {}).length} lớp. ${firebaseMessage}.${phanNhomSummary}\n${sheetSummary}` +
                             (sheetLLine ? `\n${sheetLLine}` : "") + sheetLNotesLine;
                           app.showToast(sheetLSummary && sheetLSummary.added
                             ? "Nạp Excel và xếp lớp từ sheet L thành công."
@@ -9502,6 +10024,6 @@
             window.AttendanceApp.attachFirebase(firebaseApi);
         </script>
 
-    </body>
+    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a5e504017b14509d',t:'MTc5NTMxOTkwNQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a5e504017b14509d',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 
 </html>
