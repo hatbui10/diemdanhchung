@@ -1243,10 +1243,32 @@
             .day-tabs {
               display: flex;
               gap: 6px;
-              margin-bottom: 12px;
+              margin-bottom: 8px;
               padding: 3px 1px 7px;
               overflow-x: auto;
               scrollbar-width: none;
+            }
+
+            /* Dòng riêng cho Phân nhóm / Xếp lớp / Thêm lớp */
+            .schedule-tools-row {
+              display: flex;
+              flex-wrap: wrap;
+              gap: 8px;
+              align-items: center;
+              margin-bottom: 12px;
+              padding: 0 1px 6px;
+            }
+            .schedule-tools-row[hidden] { display: none; }
+            .schedule-tools-row .day-tab {
+              min-width: 0;
+              padding: 10px 14px;
+              font-size: .82rem;
+            }
+            .schedule-tools-row .phan-nhom-tab,
+            .schedule-tools-row .xep-lop-tab,
+            .schedule-tools-row .add-card-btn,
+            .schedule-tools-row .xep-lop-lock-tab {
+              align-self: center;
             }
             
             .day-tabs::-webkit-scrollbar { display: none; }
@@ -1863,6 +1885,7 @@
             
             .add-card-btn {
               margin-left: auto;
+              margin-right: 0;
               color: #171000 !important;
               border-color: var(--yellow) !important;
               background: linear-gradient(135deg, #ffd54a, #ff9f1c) !important;
@@ -2004,6 +2027,25 @@
               flex-direction: column;
               gap: 6px;
               background: rgba(0, 0, 0, .18);
+            }
+            /* Chủ nhật: nền sáng / chiều dễ phân biệt hơn chút — nhạt dần từ trên xuống */
+            .xep-lop-session[data-session="sang"] {
+              background: linear-gradient(180deg, rgba(255, 213, 74, .13), rgba(255, 213, 74, .05));
+              border: 1px solid rgba(255, 213, 74, .4);
+            }
+            .xep-lop-session[data-session="chieu"] {
+              background: linear-gradient(180deg, rgba(255, 150, 90, .13), rgba(255, 150, 90, .05));
+              border: 1px solid rgba(255, 150, 90, .4);
+            }
+            .xep-lop-session[data-session="sang"] .xep-lop-session-label {
+              background: rgba(255, 213, 74, .18);
+              border: 1px solid rgba(255, 213, 74, .5);
+              color: #ffd84a;
+            }
+            .xep-lop-session[data-session="chieu"] .xep-lop-session-label {
+              background: rgba(255, 150, 90, .18);
+              border: 1px solid rgba(255, 150, 90, .5);
+              color: #ffab7a;
             }
             .xep-lop-session-label {
               font-size: .8rem;
@@ -2544,6 +2586,9 @@
                 <button type="button" class="day-tab" data-schedule-day="thu6">Thứ 6</button>
                 <button type="button" class="day-tab" data-schedule-day="thu7">Thứ 7</button>
                 <button type="button" class="day-tab" data-schedule-day="cn">Chủ nhật</button>
+            </div>
+
+            <div id="scheduleToolsRow" class="schedule-tools-row" aria-label="Công cụ xếp lịch">
                 <button type="button" id="phanNhomTabBtn" class="day-tab phan-nhom-tab" data-schedule-day="phanNhom" hidden>📋 Phân nhóm</button>
                 <button type="button" id="xepLopLockBtn" class="day-tab xep-lop-lock-tab" data-action="open-xep-lop" title="Mở tab Xếp lớp bằng mật khẩu" hidden>🔐 Xếp lớp</button>
                 <button type="button" id="xepLopTabBtn" class="day-tab xep-lop-tab" data-schedule-day="xepLop" hidden>📋 Xếp lớp</button>
@@ -3005,6 +3050,7 @@
                   resultBody: document.getElementById("resultBody"),
                   scheduleAuthBtn: document.getElementById("scheduleAuthBtn"),
                   scheduleDayTabs: document.getElementById("scheduleDayTabs"),
+                  scheduleToolsRow: document.getElementById("scheduleToolsRow"),
                   sundaySessionTabs: document.getElementById("sundaySessionTabs"),
                   scheduleContainer: document.getElementById("scheduleContainer"),
                   addScheduleCardBtn: document.getElementById("addScheduleCardBtn"),
@@ -3084,7 +3130,7 @@
                 this.dom.scheduleAuthBtn.addEventListener("click", () => this.toggleScheduleAdmin());
                 this.dom.addScheduleCardBtn.addEventListener("click", () => this.addBlankScheduleCard());
                 this.dom.clearScheduleCardDayBtn.addEventListener("click", () => this.clearCurrentScheduleDay());
-                this.dom.scheduleDayTabs.addEventListener("click", event => {
+                const handleScheduleTabClick = event => {
                   const button = event.target.closest("[data-schedule-day]");
                   if (!button) return;
                   const day = button.dataset.scheduleDay;
@@ -3095,7 +3141,9 @@
                   } else {
                     this.changeScheduleDay(day);
                   }
-                });
+                };
+                this.dom.scheduleDayTabs.addEventListener("click", handleScheduleTabClick);
+                if (this.dom.scheduleToolsRow) this.dom.scheduleToolsRow.addEventListener("click", handleScheduleTabClick);
                 this.dom.sundaySessionTabs.addEventListener("click", event => {
                   const button = event.target.closest("[data-session]");
                   if (!button) return;
@@ -4325,13 +4373,10 @@
                   // Khóa xếp lịch: ẩn tab Xếp lớp và chuyển về tab ngày hiện tại.
                   if (this.currentScheduleDay === "xepLop") {
                     this.currentScheduleDay = this.todayScheduleDayKey();
-                    if (this.dom.scheduleDayTabs) {
-                      this.dom.scheduleDayTabs.querySelectorAll("[data-schedule-day]").forEach(button => {
-                        button.classList.toggle("active", button.dataset.scheduleDay === this.currentScheduleDay);
-                      });
-                    }
+                    this._syncScheduleDayButtonActive();
                   }
                   this.dom.scheduleAuthBtn.textContent = "🔐 Mở khóa xếp lịch";
+                  this._lastRenderSchedule = 0;
                   this.renderSchedule();
                   return;
                 }
@@ -4346,6 +4391,8 @@
                     this.closeUploadPanel();
                     this.scheduleAdminUnlocked = true;
                     this.dom.scheduleAuthBtn.textContent = "🔒 Khóa xếp lịch";
+                    // Buộc render lại ngay (tránh phải đợi 1s do rate-limit) để nút "Thêm thẻ lớp" xuất hiện ngay.
+                    this._lastRenderSchedule = 0;
                     this.renderSchedule();
                     this.showToast("✅ Đã mở khóa chế độ sửa lịch");
                   }
@@ -4439,9 +4486,7 @@
                   : "";
                 // Nhảy từ thứ khác → thứ Chủ nhật lại: cho phép tự chuyển sang buổi sáng/chiều theo giờ.
                 this._sundaySessionManual = false;
-                this.dom.scheduleDayTabs.querySelectorAll("[data-schedule-day]").forEach(button => {
-                  button.classList.toggle("active", button.dataset.scheduleDay === day);
-                });
+                this._syncScheduleDayButtonActive();
                 this.renderSchedule();
               },
 
@@ -4847,6 +4892,11 @@
                 if (this.dom.xepLopLockBtn) {
                   this.dom.xepLopLockBtn.hidden = true;
                 }
+                // Ẩn cả dòng công cụ khi không còn nút nào hiện (tránh dòng trống thừa).
+                if (this.dom.scheduleToolsRow) {
+                  const toolButtons = [this.dom.phanNhomTabBtn, this.dom.xepLopTabBtn, this.dom.addScheduleCardBtn].filter(Boolean);
+                  this.dom.scheduleToolsRow.hidden = !toolButtons.some(btn => !btn.hidden);
+                }
                 // Nếu đang ở tab "Phân nhóm" thì render panel riêng.
                 if (this.currentScheduleDay === "phanNhom") {
                   this.renderPhanNhomPanel();
@@ -5106,11 +5156,7 @@
                 // Ẩn sub-tab buổi sáng/chiều vì không liên quan.
                 if (this.dom.sundaySessionTabs) this.dom.sundaySessionTabs.hidden = true;
                 // Cập nhật visual tab đang active.
-                if (this.dom.scheduleDayTabs) {
-                  this.dom.scheduleDayTabs.querySelectorAll("[data-schedule-day]").forEach(btn => {
-                    btn.classList.toggle("active", btn.dataset.scheduleDay === "phanNhom");
-                  });
-                }
+                this._syncScheduleDayButtonActive();
                 this.renderSchedule();
                 setTimeout(() => {
                   document.getElementById("phanNhomPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -5131,11 +5177,7 @@
                 this.openScheduleAddForms.clear();
                 this.openScheduleEditForms.clear();
                 // Cập nhật visual tab đang active.
-                if (this.dom.scheduleDayTabs) {
-                  this.dom.scheduleDayTabs.querySelectorAll("[data-schedule-day]").forEach(btn => {
-                    btn.classList.toggle("active", btn.dataset.scheduleDay === "xepLop");
-                  });
-                }
+                this._syncScheduleDayButtonActive();
                 // Ép vẽ lại panel — tránh rate-limit 1000ms làm panel không hiện lại khi bấm lần thứ 2.
                 this._lastRenderSchedule = 0;
                 this.renderSchedule();
@@ -5150,13 +5192,24 @@
                */
               closeXepLopPanel() {
                 this.currentScheduleDay = this.todayScheduleDayKey();
-                if (this.dom.scheduleDayTabs) {
-                  this.dom.scheduleDayTabs.querySelectorAll("[data-schedule-day]").forEach(btn => {
-                    btn.classList.toggle("active", btn.dataset.scheduleDay === this.currentScheduleDay);
-                  });
-                }
+                this._syncScheduleDayButtonActive();
                 this._lastRenderSchedule = 0;
                 this.renderSchedule();
+              },
+
+              /*
+               * Cập nhật trạng thái active cho cả 2 dòng tab (Thứ + Phân nhóm/Xếp lớp/Thêm thẻ lớp).
+               */
+              _syncScheduleDayButtonActive() {
+                const current = this.currentScheduleDay;
+                const apply = container => {
+                  if (!container) return;
+                  container.querySelectorAll("[data-schedule-day]").forEach(btn => {
+                    btn.classList.toggle("active", btn.dataset.scheduleDay === current);
+                  });
+                };
+                apply(this.dom?.scheduleDayTabs);
+                apply(this.dom?.scheduleToolsRow);
               },
 
               /*
@@ -5413,10 +5466,10 @@
                     const sundaySang = excelNames.filter(name => sundaySessionsOf(name).has("sang"));
                     const sundayChieu = excelNames.filter(name => sundaySessionsOf(name).has("chieu"));
                     html += `<div class="xep-lop-session-grid">`;
-                    html += `<div class="xep-lop-session"><div class="xep-lop-session-label"><span class="xep-lop-session-icon">🌅</span> Buổi sáng <span class="xep-lop-session-count">${sundaySang.filter(n => sundayIsOnIn(n, "sang")).length}/${sundaySang.length}</span></div><div class="xep-lop-class-list">`;
+                    html += `<div class="xep-lop-session" data-session="sang"><div class="xep-lop-session-label"><span class="xep-lop-session-icon">🌅</span> Buổi sáng <span class="xep-lop-session-count">${sundaySang.filter(n => sundayIsOnIn(n, "sang")).length}/${sundaySang.length}</span></div><div class="xep-lop-class-list">`;
                     sundaySang.forEach(name => { html += sundayButton(name, "sang", sundayIsOnIn(name, "sang")); });
                     html += `</div></div>`;
-                    html += `<div class="xep-lop-session"><div class="xep-lop-session-label"><span class="xep-lop-session-icon">🌆</span> Buổi chiều <span class="xep-lop-session-count">${sundayChieu.filter(n => sundayIsOnIn(n, "chieu")).length}/${sundayChieu.length}</span></div><div class="xep-lop-class-list">`;
+                    html += `<div class="xep-lop-session" data-session="chieu"><div class="xep-lop-session-label"><span class="xep-lop-session-icon">🌆</span> Buổi chiều <span class="xep-lop-session-count">${sundayChieu.filter(n => sundayIsOnIn(n, "chieu")).length}/${sundayChieu.length}</span></div><div class="xep-lop-class-list">`;
                     sundayChieu.forEach(name => { html += sundayButton(name, "chieu", sundayIsOnIn(name, "chieu")); });
                     html += `</div></div>`;
                     html += `</div>`;
@@ -5519,17 +5572,13 @@
                 const wantSession = session === "sang" || session === "chieu" ? session : "";
                 const list = Array.isArray(this.schedule?.[day]) ? this.schedule[day] : [];
                 const wantIdentity = this._classNameIdentity(name);
-                const cardMatchesSession = card => {
-                  if (!wantSession) return true;
-                  const startHour = this.parseStartHour(card && card.time);
-                  if (startHour === null) return true; // chưa rõ giờ → thuộc cả hai buổi
-                  return wantSession === "sang" ? startHour < 12 : startHour >= 12;
-                };
-                const matching = list.filter(item => item && this._classNameIdentity(item?.lopName) === wantIdentity && cardMatchesSession(item));
+                // Trong 1 thứ mỗi lớp chỉ xuất hiện 1 lần — trùng theo lớp gốc bất kể ca học/buổi.
+                const matching = list.filter(item => item && this._classNameIdentity(item?.lopName) === wantIdentity);
                 if (matching.length) {
-                  // Đã xếp vào buổi/ngày này -> hỏi rồi gỡ (kèm cảnh báo nếu có điểm danh).
+                  // Đã xếp vào thứ này -> hỏi rồi gỡ (kèm cảnh báo nếu có điểm danh).
                   const hasMarks = matching.some(item => this.cardHasMarks(item));
-                  if (hasMarks && !confirm(`Lớp "${name}" ở ${this.SCHEDULE_DAYS[day]}${wantSession ? ` — buổi ${wantSession === "sang" ? "sáng" : "chiều"}` : ""} đang có điểm danh. Gỡ lớp sẽ mất dữ liệu điểm danh của thẻ này. Bạn vẫn muốn gỡ?`)) {
+                  const sessionText = matching.length > 1 ? "" : (wantSession ? ` — buổi ${wantSession === "sang" ? "sáng" : "chiều"}` : "");
+                  if (hasMarks && !confirm(`Lớp "${name}" ở ${this.SCHEDULE_DAYS[day]}${sessionText} đang có điểm danh. Gỡ lớp sẽ mất dữ liệu điểm danh của thẻ này. Bạn vẫn muốn gỡ?`)) {
                     return;
                   }
                   const matchSet = new Set(matching);
@@ -5624,24 +5673,31 @@
                   const embedded = idxs.filter(idx => hasEmbeddedTeacher(list[idx].lopName));
                   const bare = idxs.filter(idx => !hasEmbeddedTeacher(list[idx].lopName));
                   if (embedded.length && bare.length) {
-                    // Cùng lớp — thẻ có giáo viên đi kèm giữ nguyên, thẻ không có giáo viên xoá.
+                    // Cùng lớp — thẻ nhúng giáo viên giữ nguyên, thẻ trần xoá.
                     bare.forEach(idx => dropIndexes.add(idx));
                   }
-                  // Các thẻ có giáo viên đi kèm: giữ nguyên (kể cả trùng tên hoặc trùng ca).
                 });
-                // Loại trùng hoàn toàn: cùng tên đầy đủ + cùng tầng + cùng ca trong ngày.
-                const seenKeys = new Set();
-                // Trần + trần trùng lớp gốc → chỉ giữ bản đầu tiên.
-                const bareSeen = new Map(); // base -> first index kept
+                // Mỗi lớp trong 1 thứ chỉ được có 1 thẻ — ưu tiên thẻ có giáo viên đi kèm,
+                // ngoài ra giữ thẻ đầu tiên.
+                const baseKeptIdx = new Map(); // base -> survivor index
                 list.forEach((card, idx) => {
                   if (!card) return;
                   if (dropIndexes.has(idx)) return;
                   const base = identityOf(card.lopName);
                   if (!base) return;
-                  if (hasEmbeddedTeacher(card.lopName)) return; // bản có giáo viên giữ nguyên
-                  if (bareSeen.has(base)) { dropIndexes.add(idx); return; }
-                  bareSeen.set(base, idx);
+                  const embedded = hasEmbeddedTeacher(card.lopName);
+                  const prev = baseKeptIdx.get(base);
+                  if (prev === undefined) { baseKeptIdx.set(base, idx); return; }
+                  const prevEmbedded = hasEmbeddedTeacher(list[prev].lopName);
+                  if (embedded && !prevEmbedded) {
+                    dropIndexes.add(prev);
+                    baseKeptIdx.set(base, idx);
+                  } else {
+                    dropIndexes.add(idx);
+                  }
                 });
+                // Loại trùng hoàn toàn: cùng tên đầy đủ + cùng tầng + cùng ca trong ngày.
+                const seenKeys = new Map();
                 list.forEach((card, idx) => {
                   if (!card) return;
                   if (dropIndexes.has(idx)) return;
@@ -5649,7 +5705,7 @@
                   if (!rawName) return;
                   const key = [rawName.toLowerCase(), String(card.floor ?? "").trim(), String(card.building ?? "").trim(), String(card.time ?? "").trim()].join("|");
                   if (seenKeys.has(key)) { dropIndexes.add(idx); return; }
-                  seenKeys.add(key);
+                  seenKeys.set(key, idx);
                 });
                 return list.filter((card, idx) => !dropIndexes.has(idx));
               },
@@ -5868,6 +5924,36 @@
                * Xoá cả kho db + các thẻ lịch trong tất cả các thứ — không gộp/ghi đè tên lớp.
                * Trả về { deletedDb, removedCards, deletedDbNames, removedCardNames }.
                */
+              /*
+               * Backfill giáo viên cho các lớp bị thiếu (vd sheet SV ghi "SVIP L8+9" không kèm GV).
+               * Giáo viên được lấy từ ô ca+GV trong sheet L (vd "T. Hà 18h00" → "T. Hà") — chỉ bổ
+               * sung khi lớp chưa có giáo viên, KHÔNG ghi đè giáo viên đã có từ sheet SV.
+               */
+              backfillClassTeachersFromSchedule() {
+                const teacherByIdentity = new Map();
+                Object.values(this.schedule || {}).forEach(list => {
+                  (Array.isArray(list) ? list : []).forEach(card => {
+                    if (!card) return;
+                    const lopName = String(card && card.lopName || "").trim();
+                    const gv = String(card && card.gvName || "").trim();
+                    if (!lopName || !gv) return;
+                    const id = this._classNameIdentity(lopName);
+                    if (!id) return;
+                    if (!teacherByIdentity.has(id)) teacherByIdentity.set(id, gv);
+                  });
+                });
+                if (!teacherByIdentity.size) return;
+                Object.values(this.db || {}).forEach(entry => {
+                  if (!entry) return;
+                  if (String(entry.teacher || "").trim()) return;
+                  const name = String(entry && entry.name || "").trim();
+                  const id = this._classNameIdentity(name);
+                  if (!id) return;
+                  const gv = teacherByIdentity.get(id);
+                  if (gv) entry.teacher = gv;
+                });
+              },
+
               applyClassPolicy() {
                 const PINNED_BOTTOM = new Set(["ocean", "can", "blue", "win"]);
                 const isPinned = name => String(name || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).some(tok => PINNED_BOTTOM.has(tok));
@@ -5970,6 +6056,15 @@
                 if (!Array.isArray(this.schedule[day])) this.schedule[day] = [];
                 const name = String(className || "").trim();
                 if (!name) return;
+                // Trong 1 thứ mỗi lớp chỉ xuất hiện 1 lần — bỏ thẻ trùng lớp gốc trước khi thêm.
+                const wantIdentity = this._classNameIdentity(name);
+                if (wantIdentity) {
+                  this.schedule[day] = this.schedule[day].filter(item => {
+                    if (!item) return true;
+                    const id = this._classNameIdentity(item?.lopName);
+                    return !id || id !== wantIdentity;
+                  });
+                }
                 this.schedule[day].push(this.createDraftScheduleCard(day, name));
                 this._hasPendingAdminScheduleEdit = true;
                 this.commitSchedule(`Đã thêm lớp "${name}" vào ${this.SCHEDULE_DAYS[day]}. Hãy chọn ca học và giáo viên trong thẻ.`);
@@ -8694,6 +8789,12 @@
                             console.error("Lỗi đọc sheet L khi nạp Excel:", sheetLError);
                           }
 
+                          // Lớp bị thiếu giáo viên (vd sheet SV ghi "SVIP L8+9" không kèm GV) sẽ
+                          // được bổ sung giáo viên từ ô ca+GV của sheet L trước khi chấm chính sách lớp.
+                          try { app.backfillClassTeachersFromSchedule(); } catch (backfillError) {
+                            console.error("Lỗi backfill giáo viên lớp:", backfillError);
+                          }
+
                           // ═══════════════════════════════════════════════════════════
                           //  PHỤC HỒI DỮ LIỆU PHÂN NHÓM: Nếu file Excel mới KHÔNG có
                           //  sheet "Phan nhom" hoặc lớp phân nhóm bị thiếu, ghép lại
@@ -10024,6 +10125,6 @@
             window.AttendanceApp.attachFirebase(firebaseApi);
         </script>
 
-    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a5e504017b14509d',t:'MTc5NTMxOTkwNQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a5e504017b14509d',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a5e52da8dc150725',t:'MTc5NTMyMTYxMQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a5e52da8dc150725',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 
 </html>
