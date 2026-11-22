@@ -1659,6 +1659,34 @@
               min-width: 0;
               text-decoration: underline;
             }
+            /* Cảnh báo các lớp thiếu giáo viên / phòng */
+            .schedule-warning-banner {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              flex-wrap: wrap;
+              font-size: .8rem;
+              font-weight: 700;
+              color: #ffb74d;
+              background: rgba(255, 183, 77, .12);
+              border: 1px solid rgba(255, 183, 77, .45);
+              border-radius: 12px;
+              padding: 9px 14px;
+              margin: 6px 0 12px;
+            }
+            /* Cảnh báo "Thiếu giáo viên / phòng" — hiện trong thẻ lớp */
+            .schedule-missing-badge {
+              flex: 0 0 auto;
+              align-self: center;
+              font-size: .68rem;
+              font-weight: 800;
+              color: #ffb74d;
+              background: rgba(255, 183, 77, .12);
+              border: 1px solid rgba(255, 183, 77, .45);
+              border-radius: 999px;
+              padding: 3px 9px;
+              white-space: nowrap;
+            }
             
             .attendance-indicator {
               display: inline-flex;
@@ -4949,8 +4977,14 @@
                 // Tạo nút "Danh sách lớp hôm nay" - bấm vào mới hiện popup tổng hợp.
                 const daySummary = this.buildDaySummary(list);
                 const summaryHtml = daySummary ? this.renderDaySummaryToggle(daySummary) : "";
+                // Cảnh báo các lớp thiếu giáo viên / thiếu phòng trong ngày — dễ sửa và không lo bỏ sót.
+                const incompleteHtml = (() => {
+                  const incomplete = list.filter(item => !item.isDraft && (!String(item.gvName || "").trim() || !(String(item.floor || "").trim() || String(item.building || "").trim())));
+                  if (!incomplete.length) return "";
+                  return `<div class="schedule-warning-banner" role="status">⚠️ Các lớp thiếu thông tin cần sửa: ${incomplete.map(item => this.esc(item.lopName || "(chưa đặt tên)")).join(", ")}</div>`;
+                })();
 
-                this.dom.scheduleContainer.innerHTML = summaryHtml + list.map(item => {
+                this.dom.scheduleContainer.innerHTML = summaryHtml + incompleteHtml + list.map(item => {
                   const match = this.findClassEntryByName(item.lopName);
                   const classKey = match?.[0] || "";
                   const classData = match?.[1] || null;
@@ -4973,6 +5007,20 @@
                   const roomText = item.floor || item.building
                     ? `Tầng ${item.floor || "?"} - Nhà ${item.building || "?"}`
                     : "Chưa xếp phòng";
+                  // Hiện rõ các lớp chưa có giáo viên / chưa có phòng — dễ thấy mà sửa.
+                  const missingBadge = !isDraft ? (() => {
+                    const missing = [];
+                    if (!String(item.gvName || "").trim()) missing.push("giáo viên");
+                    if (!(String(item.floor || "").trim() || String(item.building || "").trim())) missing.push("phòng");
+                    return missing.length
+                      ? `<span class="schedule-missing-badge" title="Lớp này chưa có đầy đủ thông tin">⚠️ Thiếu ${missing.join(" · ")}</span>`
+                      : "";
+                  })() : "";
+                  // Nút gọi của tên giáo viên — SĐT lấy từ thẻ hoặc tra từ danh sách giáo viên.
+                  const teacherName = String(item.gvName || "").trim();
+                  const teacherCallBtn = teacherName
+                    ? this.teacherCallButton(teacherName, String(item.gvPhone || "").trim())
+                    : "";
             
                   return `
                     <article class="schedule-card${expanded ? " is-expanded" : ""}${newStudentsCount > 0 ? " has-new-students" : ""}${isAttended ? " is-attended" : ""}${isDraft ? " is-draft" : ""}" id="schedule-${this.esc(item.uid)}" data-schedule-uid="${this.esc(item.uid)}" data-attendance-state="${isAttended ? "done" : "pending"}" aria-expanded="${expanded ? "true" : "false"}" ${classToken ? `data-class-token="${classToken}"` : ""}>
@@ -4981,6 +5029,7 @@
                           <span class="schedule-class-name">${this.esc(item.lopName || "🆕 Thẻ lớp mới")}</span>
                           <span class="attendance-indicator" aria-hidden="true" ${isAttended ? "" : "hidden"}>✓</span>
                         </button>
+                        ${missingBadge}
                         <div class="schedule-card-tools" ${expanded ? "" : "hidden"}>
                           ${this.scheduleEditingUnlocked() && !isDraft ? `<button type="button" class="schedule-edit-toggle schedule-admin-control" data-action="schedule-toggle-edit" title="Sửa nhanh: giáo viên, lớp, phòng, thời gian">${isEditing ? "✓ Xong" : "✎ Sửa"}</button>` : ""}
                           ${this.scheduleEditingUnlocked() ? '<button type="button" class="schedule-delete schedule-admin-control" data-action="schedule-delete" title="Xóa lịch">✕</button>' : ""}
@@ -5004,7 +5053,7 @@
                       <div class="schedule-info">
                         <span class="schedule-info-label">Giáo viên:</span>
                         <span class="teacher-name">${this.esc(item.gvName || "Chưa xếp giáo viên")}</span>
-                        ${item.gvPhone ? `<button type="button" class="teacher-call" data-action="call-teacher" data-phone="${this.esc(item.gvPhone)}" data-name="${this.esc(item.gvName || 'giáo viên')}" title="Gọi ${this.esc(item.gvName || 'giáo viên')}">📞 Gọi</button>` : ""}
+                        ${teacherCallBtn}
                       </div>
                       ${item.foreignTeacherName ? `
                         <div class="schedule-info foreign-teacher-row">
@@ -5044,6 +5093,37 @@
                 }).join("");
               },
             
+              // Nút gọi SĐT giáo viên — ưu tiên SĐT thẻ (gvPhone), sau đó tra từ danh sách giáo viên (TEACHERS).
+              teacherCallButton(teacherName, gvPhone) {
+                const name = String(teacherName || "").trim();
+                if (!name) return "";
+                const phone = String(gvPhone || "").trim() || this._lookupTeacherPhone(name);
+                const canCall = !!phone;
+                const label = canCall ? `Gọi ${name}` : "SĐT GV chưa có";
+                return `<button type="button" class="teacher-call" data-action="call-teacher" data-phone="${this.esc(phone)}" data-name="${this.esc(name)}" ${canCall ? "" : "disabled"} title="${this.esc(label)}">📞 Gọi</button>`;
+              },
+
+              // Tra số điện thoại của giáo viên theo tên (TEACHERS) — ưu tiên khớp chính xác,
+              // sau đó khớp lỏng (chứa nhau).
+              _lookupTeacherPhone(teacherName) {
+                const folded = this.fold(teacherName);
+                if (!folded) return "";
+                const teachers = this.TEACHERS || [];
+                for (const t of teachers) {
+                  const tName = String((t && t.name) || "").trim();
+                  if (!tName) continue;
+                  if (this.fold(tName) === folded) return this.normalizePhone(t.phone || "");
+                }
+                for (const t of teachers) {
+                  const tName = String((t && t.name) || "").trim();
+                  if (!tName) continue;
+                  const tFolded = this.fold(tName);
+                  if (!tFolded) continue;
+                  if (tFolded.includes(folded) || folded.includes(tFolded)) return this.normalizePhone(t.phone || "");
+                }
+                return "";
+              },
+
               renderScheduleEditForm(item) {
                 const dayOptions = Object.entries(this.SCHEDULE_DAYS).map(([value, label]) => ({ value, label }));
                 const timeOptions = this.TIMES.map(value => ({ value, label: value }));
@@ -5644,12 +5724,56 @@
                   if (!trimmed) return "";
                   return this._classNameIdentity ? this._classNameIdentity(trimmed) : (trimmed.toLowerCase());
                 };
-                const hasEmbeddedTeacher = (rawName) => {
+                const hasEmbeddedTeacher = rawName => {
                   const trimmed = String(rawName ?? "").trim();
                   if (!trimmed) return false;
                   return this._hasEmbeddedTeacher ? this._hasEmbeddedTeacher(trimmed) : false;
                 };
-                const groupByBase = new Map(); // base identity -> array of indexes in `list`
+                const cloneState = value => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+                // Thẻ càng đầy đủ thông tin (giáo viên, ca học, phòng, điểm danh) thì càng được giữ.
+                const infoScore = card => {
+                  if (!card) return -1;
+                  let score = 0;
+                  if (String(card.lopName ?? "").trim()) score += 1;
+                  if (String(card.gvName ?? "").trim()) score += 6;
+                  if (String(card.time ?? "").trim()) score += 4;
+                  if (String(card.floor ?? "").trim() || String(card.building ?? "").trim()) score += 4;
+                  if (String(card.foreignTeacherName ?? "").trim()) score += 2;
+                  if (card.isChecked) score += 2;
+                  const att = card.att && typeof card.att === "object" ? card.att : null;
+                  if (att) Object.values(att).forEach(state => {
+                    if (state && (state.status === "absent" || state.note || state.isExcused || state.isNew)) score += 3;
+                  });
+                  // Thẻ nhúng giáo viên trong tên lớp được ưu tiên hơn.
+                  if (hasEmbeddedTeacher(card.lopName)) score += 2;
+                  return score;
+                };
+                // Gộp thông tin từ các thẻ bị gộp (ưu tiên thẻ được giữ).
+                const mergeCards = (survivor, dropped) => {
+                  const merged = Object.assign({}, survivor);
+                  const mergedAtt = Object.assign({}, survivor && survivor.att ? survivor.att : {});
+                  let mergedChecked = Boolean(survivor && survivor.isChecked);
+                  let mergedAttTime = String((survivor && survivor.attTime) || "");
+                  let mergedLastUpdate = String((survivor && survivor.lastUpdateTime) || "");
+                  (Array.isArray(dropped) ? dropped : [dropped]).forEach(card => {
+                    if (!card) return;
+                    const att = card.att && typeof card.att === "object" ? card.att : null;
+                    if (att) {
+                      Object.entries(att).forEach(([uid, state]) => {
+                        if (!(uid in mergedAtt)) mergedAtt[uid] = cloneState(state);
+                      });
+                    }
+                    if (card.isChecked) mergedChecked = true;
+                    if (!mergedAttTime && card.attTime) mergedAttTime = String(card.attTime);
+                    if (!mergedLastUpdate && card.lastUpdateTime) mergedLastUpdate = String(card.lastUpdateTime);
+                  });
+                  merged.att = mergedAtt;
+                  merged.isChecked = mergedChecked;
+                  merged.attTime = mergedAttTime;
+                  merged.lastUpdateTime = mergedLastUpdate;
+                  return merged;
+                };
+                const groupByBase = new Map(); // base identity -> array of indexes
                 list.forEach((card, idx) => {
                   if (!card) return;
                   const base = identityOf(card.lopName);
@@ -5657,46 +5781,20 @@
                   if (!groupByBase.has(base)) groupByBase.set(base, []);
                   groupByBase.get(base).push(idx);
                 });
+                const newList = list.slice();
                 const dropIndexes = new Set();
-                groupByBase.forEach((idxs, base) => {
-                  const embedded = idxs.filter(idx => hasEmbeddedTeacher(list[idx].lopName));
-                  const bare = idxs.filter(idx => !hasEmbeddedTeacher(list[idx].lopName));
-                  if (embedded.length && bare.length) {
-                    // Cùng lớp — thẻ nhúng giáo viên giữ nguyên, thẻ trần xoá.
-                    bare.forEach(idx => dropIndexes.add(idx));
-                  }
+                // Mỗi lớp trong 1 thứ chỉ được có 1 thẻ — giữ thẻ ĐẦY ĐỦ THÔNG TIN NHẤT,
+                // gộp điểm danh/tick từ các thẻ bị gộp vào thẻ được giữ.
+                groupByBase.forEach((idxs) => {
+                  if (idxs.length <= 1) return;
+                  const sorted = idxs.slice().sort((a, b) => infoScore(newList[b]) - infoScore(newList[a]) || a - b);
+                  const survivorIdx = sorted[0];
+                  const droppedIdx = sorted.slice(1);
+                  const merged = mergeCards(newList[survivorIdx], droppedIdx.map(i => newList[i]));
+                  newList[survivorIdx] = merged;
+                  droppedIdx.forEach(i => dropIndexes.add(i));
                 });
-                // Mỗi lớp trong 1 thứ chỉ được có 1 thẻ — ưu tiên thẻ có giáo viên đi kèm,
-                // ngoài ra giữ thẻ đầu tiên.
-                const baseKeptIdx = new Map(); // base -> survivor index
-                list.forEach((card, idx) => {
-                  if (!card) return;
-                  if (dropIndexes.has(idx)) return;
-                  const base = identityOf(card.lopName);
-                  if (!base) return;
-                  const embedded = hasEmbeddedTeacher(card.lopName);
-                  const prev = baseKeptIdx.get(base);
-                  if (prev === undefined) { baseKeptIdx.set(base, idx); return; }
-                  const prevEmbedded = hasEmbeddedTeacher(list[prev].lopName);
-                  if (embedded && !prevEmbedded) {
-                    dropIndexes.add(prev);
-                    baseKeptIdx.set(base, idx);
-                  } else {
-                    dropIndexes.add(idx);
-                  }
-                });
-                // Loại trùng hoàn toàn: cùng tên đầy đủ + cùng tầng + cùng ca trong ngày.
-                const seenKeys = new Map();
-                list.forEach((card, idx) => {
-                  if (!card) return;
-                  if (dropIndexes.has(idx)) return;
-                  const rawName = String(card.lopName ?? "").trim();
-                  if (!rawName) return;
-                  const key = [rawName.toLowerCase(), String(card.floor ?? "").trim(), String(card.building ?? "").trim(), String(card.time ?? "").trim()].join("|");
-                  if (seenKeys.has(key)) { dropIndexes.add(idx); return; }
-                  seenKeys.set(key, idx);
-                });
-                return list.filter((card, idx) => !dropIndexes.has(idx));
+                return newList.filter((card, idx) => !dropIndexes.has(idx));
               },
 
               /*
@@ -6270,9 +6368,8 @@
                   const room = [building, floor].filter(Boolean).join(" - ") || "Chưa xếp phòng";
                   const time = item.time ? ` · ${this.esc(item.time)}` : "";
                   const teacher = item.gvName || "Chưa xếp GV";
-                  const phone = item.gvPhone || "";
-                  const callBtn = phone
-                    ? `<button type="button" class="day-summary-call" data-action="call-teacher" data-phone="${this.esc(phone)}" data-name="${this.esc(teacher)}" title="Gọi ${this.esc(teacher)}">📞 Gọi</button>`
+                  const callBtn = teacher && teacher !== "Chưa xếp GV"
+                    ? this.teacherCallButton(teacher, item.gvPhone || "")
                     : `<span class="day-summary-no-phone">Chưa có SĐT</span>`;
                   return `
                     <div class="day-summary-row">
@@ -9179,13 +9276,22 @@
                 // Đồng bộ bản lưu mặc định (Xếp lớp) từ Firebase — độc lập với lịch.
                 this.applyRemoteXepLopBaseline(payload?.baseline);
                 const remoteSchedule = this.normalizeSchedule(payload?.content || payload || null);
-                // Gộp thẻ trùng lớp trong mỗi thứ (remote có thể còn 2 thẻ cùng 1 lớp) —
-                // giữ thẻ đầu tiên (ưu tiên thẻ có giáo viên đi kèm), không xoá lịch y nguyên.
+                // Gộp các thẻ trùng lớp trong mỗi thứ (remote có thể còn 2 thẻ cùng 1 lớp) —
+                // giữ thẻ đầy đủ thông tin nhất, gộp điểm danh từ thẻ bị gộp.
+                let dedupedAny = false;
+                const droppedUids = new Set();
                 Object.keys(this.SCHEDULE_DAYS).forEach(day => {
                   const list = Array.isArray(remoteSchedule[day]) ? remoteSchedule[day] : [];
                   if (!list.length) return;
                   const deduped = this._dedupeScheduleCardsByIdentity(list);
-                  if (deduped.length !== list.length) remoteSchedule[day] = deduped;
+                  if (deduped.length !== list.length) {
+                    const keepUids = new Set(deduped.map(card => card && card.uid).filter(Boolean));
+                    list.forEach(card => {
+                      if (card && card.uid && !keepUids.has(card.uid)) droppedUids.add(card.uid);
+                    });
+                    remoteSchedule[day] = deduped;
+                    dedupedAny = true;
+                  }
                 });
                 // Bản rỗng từ máy khác không được xóa lịch học đang có trên máy này.
                 if (!Object.values(remoteSchedule).some(list => list.length) &&
@@ -9194,9 +9300,19 @@
                 }
                 this.schedule = remoteSchedule;
                 this._scheduleBase = JSON.parse(JSON.stringify(remoteSchedule));
+                // uids đã bị gộp (và giờ bị XOÁ khỏi bản gộp) được đưa vào tập đã biết để
+                // buildMergedSchedule KHÔNG hồi sinh lại chúng khi đẩy bản gộp lên Firebase.
                 this._knownScheduleUids = this.collectScheduleUids(this.schedule);
-                // Cập nhật cache đã lưu để không re-save lịch vừa nhận.
-                this._lastSavedSchedule = JSON.stringify(this.schedule);
+                droppedUids.forEach(uid => this._knownScheduleUids.add(uid));
+                // Nếu lịch vừa nhận có thẻ trùng lặp — đẩy bản gộp lên Firebase để dọn bản gốc.
+                if (dedupedAny) {
+                  this._hasPendingAdminScheduleEdit = true;
+                  this._lastSavedSchedule = null;
+                  this.queueScheduleSave(0);
+                } else {
+                  // Cập nhật cache đã lưu để không re-save lịch vừa nhận.
+                  this._lastSavedSchedule = JSON.stringify(this.schedule);
+                }
                 const namesChanged = this.syncScheduleClassNamesWithDatabase();
                 this.persistLocal();
                 this.renderSchedule();
@@ -9863,6 +9979,6 @@
             window.AttendanceApp.attachFirebase(firebaseApi);
         </script>
 
-    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a5e554155ec184a3',t:'MTc5NTMyMzE4NQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a5e554155ec184a3',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a5e58c12ba23afed',t:'MTc5NTMyNTQ3OA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a5e58c12ba23afed',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 
 </html>
