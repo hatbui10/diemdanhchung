@@ -2190,6 +2190,19 @@
               border-color: rgba(34, 197, 94, 0.3);
               color: #4ade80;
             }
+            /* Chips "chưa xếp" — bấm để xếp lớp vào ngày */
+            .xep-lop-class-btn.is-add {
+              border-style: dashed;
+              border-color: rgba(255, 213, 74, .45);
+              background: rgba(255, 213, 74, .06);
+            }
+            .xep-lop-class-btn.is-add:hover:not(:disabled) {
+              border-color: var(--yellow);
+              background: rgba(255, 213, 74, .14);
+            }
+            .xep-lop-class-btn.is-add .xep-lop-student-chip {
+              border-style: dashed;
+            }
             .xep-lop-close-btn {
               white-space: nowrap;
               font-weight: 800;
@@ -2935,7 +2948,8 @@
               STORAGE_PROBE_KEY: "attendance_storage_probe",
               // Bản chụp tự động ngay TRƯỚC khi hệ thống đặt lại điểm danh đầu tuần (để hoàn tác được).
               UPLOAD_UI_PASSWORD: "123456",
-              XEP_LOP_PASSWORD: "hung94",
+              XEP_LOP_PASSWORD: "123456",
+              XEP_LOP_TAB_PASSWORD: "hung9420",
               NOTE_OPTIONS: ["", "Đi muộn cần kiểm tra lại ", "Đi muộn","Nghỉ thứ 6","Chỉ học thứ 3","Chỉ học thứ 4","Chưa có nhu cầu đi học", "Không nghe máy", "Nghỉ hôm nay", "Nghỉ tuần này", "Phản ánh chất lượng", "Xin nghỉ hẳn", "Ốm đau", "Học sinh mới"],
             
               db: {},
@@ -3174,7 +3188,11 @@
                   if (day === "phanNhom") {
                     this.showPhanNhomPanel();
                   } else if (day === "xepLop") {
-                    this.showXepLopPanel();
+                    if (this.scheduleAdminUnlocked && this.xepLopUnlocked) {
+                      this.showXepLopPanel();
+                    } else {
+                      this.openXepLopLock();
+                    }
                   } else {
                     this.changeScheduleDay(day);
                   }
@@ -3216,6 +3234,7 @@
                 if (role !== "assistant") {
                   this.closeUploadPanel();
                   this.scheduleAdminUnlocked = false;
+                  this.xepLopUnlocked = false;
                   this.dom.scheduleAuthBtn.textContent = "🔐 Mở khóa xếp lịch";
                 }
                 this.applyRole();
@@ -3264,6 +3283,7 @@
                       // Mở tải Excel thì khóa chế độ xếp lịch lại
                       if (this.scheduleAdminUnlocked) {
                         this.scheduleAdminUnlocked = false;
+                        this.xepLopUnlocked = false;
                         this.dom.scheduleAuthBtn.textContent = "🔐 Mở khóa xếp lịch";
                         this.renderSchedule();
                       }
@@ -4407,7 +4427,9 @@
                 if (this.scheduleAdminUnlocked) {
                   this.scheduleAdminUnlocked = false;
                   this.xepLopUnlocked = false;
-                  // Khóa xếp lịch: ẩn tab Xếp lớp và chuyển về tab ngày hiện tại.
+                  // Khóa xếp lịch: đóng form thêm học sinh và chuyển về tab ngày hiện tại.
+                  this.openScheduleAddForms.clear();
+                  this.openAddForms.clear();
                   if (this.currentScheduleDay === "xepLop") {
                     this.currentScheduleDay = this.todayScheduleDayKey();
                     this._syncScheduleDayButtonActive();
@@ -4415,22 +4437,28 @@
                   this.dom.scheduleAuthBtn.textContent = "🔐 Mở khóa xếp lịch";
                   this._lastRenderSchedule = 0;
                   this.renderSchedule();
+                  this._lastRenderAll = 0;
+                  this.renderAll(true);
                   return;
                 }
 
                 // Modal nhập mật khẩu trong app (giống Excel)
                 this.showPasswordModal({
                   title: "🔐 Mở khóa xếp lịch",
-                  description: "Nhập mật khẩu quản lý để bật chế độ sửa lịch. Sau khi nhập đúng, bạn có thể thêm/sửa/xóa thẻ lịch.",
+                  description: "Nhập mật khẩu Xếp lớp để bật chế độ sửa lịch. Chỉ mở khóa khi thật sự cần.",
                   placeholder: "Nhập mật khẩu...",
+                  password: this.XEP_LOP_PASSWORD,
                   onSuccess: () => {
                     // Mở xếp lịch thì khóa tải Excel lại
                     this.closeUploadPanel();
                     this.scheduleAdminUnlocked = true;
+                    this.xepLopUnlocked = false;
                     this.dom.scheduleAuthBtn.textContent = "🔒 Khóa xếp lịch";
-                    // Buộc render lại ngay (tránh phải đợi 1s do rate-limit) để nút "Thêm thẻ lớp" xuất hiện ngay.
+                    // Buộc render lại ngay (tránh phải đợi 1s do rate-limit) để các nút xuất hiện ngay.
                     this._lastRenderSchedule = 0;
                     this.renderSchedule();
+                    this._lastRenderAll = 0;
+                    this.renderAll(true);
                     this.showToast("✅ Đã mở khóa chế độ sửa lịch");
                   }
                 });
@@ -4914,18 +4942,17 @@
                 // Đồng bộ lại danh sách lớp trước khi vẽ (dropdown/thẻ luôn phản ánh đúng
                 // các lớp hiện có trong thẻ lịch + db, tên đúng SV→12 kèm giáo viên).
                 if (typeof this.initScheduleDropdowns === "function") this.initScheduleDropdowns();
-                // Nút "Thêm thẻ lớp" chỉ xuất hiện khi đã mở khóa chế độ sửa lịch.
-                // Nút "Xóa ngày" luôn hiển thị ở chế độ Trợ giảng (bấm vào sẽ yêu cầu nhập mật khẩu quản lý).
+                // Nút "➕ Thêm thẻ lớp" chỉ hiện sau khi nhập mật khẩu mở khóa tab Xếp lớp.
                 if (this.dom.addScheduleCardBtn) this.dom.addScheduleCardBtn.hidden = !this.scheduleEditingUnlocked();
                 // Nút "Phân nhóm" chỉ hiện khi database có ít nhất 1 lớp phân nhóm.
                 if (this.dom.phanNhomTabBtn) {
                   this.dom.phanNhomTabBtn.hidden = !this.hasPhanNhomData();
                 }
-                // Tab Xếp lớp chỉ hiện khi đã mở khóa xếp lịch; khi khóa thì ẩn đi.
+                // Tab Xếp lớp chỉ hiện khi đã mở khóa xếp lịch.
                 if (this.dom.xepLopTabBtn) {
                   this.dom.xepLopTabBtn.hidden = !this.scheduleAdminUnlocked;
                 }
-                // Tab khóa "🔐 Xếp lớp" ẩn hoàn toàn: chỉ hiện tab Xếp lớp khi đã mở khóa xếp lịch.
+                // Nút "🔐 Xếp lớp" ẩn hoàn toàn — nút này không còn dùng làm lối vào nữa.
                 if (this.dom.xepLopLockBtn) {
                   this.dom.xepLopLockBtn.hidden = true;
                 }
@@ -5074,14 +5101,14 @@
                           <input type="checkbox" data-change="schedule-checked" ${item.isChecked ? "checked" : ""}>
                           Lớp đi học đủ
                         </label>
-                        <button type="button" class="btn new-student-action-btn${addOpen ? " is-open" : ""}" data-action="schedule-toggle-add">➕ Có học sinh mới</button>
+                        ${this.scheduleEditingUnlocked() ? `<button type="button" class="btn new-student-action-btn${addOpen ? " is-open" : ""}" data-action="schedule-toggle-add">➕ Có học sinh mới</button>` : ""}
                       </div>
             
-                      <div class="schedule-add-form${addOpen ? " open" : ""} edit-control">
+                      ${this.scheduleEditingUnlocked() ? `<div class="schedule-add-form${addOpen ? " open" : ""} edit-control">
                         <input class="input" data-field="schedule-new-name" type="text" maxlength="120" placeholder="Tên học sinh mới">
                         <input class="input" data-field="schedule-new-phone" type="tel" inputmode="numeric" maxlength="20" placeholder="Số điện thoại (có thể để trống)">
                         <button type="button" class="btn btn-warning" data-action="schedule-add-student">✓ Thêm học sinh</button>
-                      </div>`}
+                      </div>` : ""}`}
             
                       <div class="schedule-student-panel">
                         ${classData
@@ -5476,7 +5503,7 @@
                 let html = `<div id="xepLopPanel" class="xep-lop-panel">`;
                 html += `<header class="xep-lop-head"><div>`;
                 html += `<h2 class="xep-lop-title">📋 Xếp lớp — Thứ 2 → Chủ nhật</h2>`;
-                html += `<p class="xep-lop-sub">Lớp đang xếp trong từng thứ (lớp chưa xếp sẽ ẩn) · ${excelNames.length} lớp tổng${hiddenCount ? ` (${hiddenCount} lớp bị ẩn: chưa có giáo viên hoặc đã loại bỏ)` : ""} · ${totalScheduled} lớp đang được xếp — ${allowEdit ? "✅ đang mở khóa xếp lịch — bấm lớp đang xếp để gỡ" : "chưa mở khóa — bấm khóa xếp lịch để sửa"}</p>`;
+                html += `<p class="xep-lop-sub">Lớp đang xếp trong từng thứ (lớp chưa xếp hiện dạng chip +, bấm để xếp) · ${excelNames.length} lớp tổng${hiddenCount ? ` (${hiddenCount} lớp bị ẩn: chưa có giáo viên hoặc đã loại bỏ)` : ""} · ${totalScheduled} lớp đang được xếp — ${allowEdit ? "✅ đang mở khóa xếp lịch — bấm lớp đang xếp để gỡ" : "chưa mở khóa — bấm khóa xếp lịch để sửa"}</p>`;
                 html += `<p class="xep-lop-baseline-hint">${this.esc(baselineHint)}</p>`;
                 html += `</div>`;
                 if (!allowEdit) {
@@ -5540,25 +5567,45 @@
                     };
                     const sundaySang = excelNames.filter(name => sundaySessionOf(name) === "sang");
                     const sundayChieu = excelNames.filter(name => sundaySessionOf(name) === "chieu");
+                    const sundayUnassigned = excelNames.filter(name => sundaySessionOf(name) === "");
+                    const sundayAddButton = (name, session) => {
+                      const studentCount = this._xepLopClassStudentCount(name);
+                      return `<button type="button" class="xep-lop-class-btn is-add" data-day="cn" data-session="${session}" data-class="${this.esc(name)}" ${allowEdit ? "" : "disabled"} title="Thêm lớp vào buổi ${session === "sang" ? "sáng" : "chiều"}" aria-pressed="false">`
+                        + `<span class="xep-lop-class-icon">+</span>`
+                        + `<span class="xep-lop-class-name">${this.esc(name)}</span>`
+                        + `<span class="xep-lop-student-chip">${studentCount} HS</span></button>`;
+                    };
                     html += `<div class="xep-lop-session-grid">`;
                     html += `<div class="xep-lop-session" data-session="sang"><div class="xep-lop-session-label"><span class="xep-lop-session-icon">🌅</span> Buổi sáng <span class="xep-lop-session-count">${sundaySang.length} lớp</span></div><div class="xep-lop-class-list">`;
-                    if (!sundaySang.length) html += `<div class="xep-lop-empty-hint">Chưa xếp lớp nào</div>`;
+                    if (!sundaySang.length && !sundayUnassigned.length) html += `<div class="xep-lop-empty-hint">Chưa xếp lớp nào</div>`;
                     sundaySang.forEach(name => { html += sundayButton(name, "sang"); });
+                    sundayUnassigned.forEach(name => { html += sundayAddButton(name, "sang"); });
                     html += `</div></div>`;
                     html += `<div class="xep-lop-session" data-session="chieu"><div class="xep-lop-session-label"><span class="xep-lop-session-icon">🌆</span> Buổi chiều <span class="xep-lop-session-count">${sundayChieu.length} lớp</span></div><div class="xep-lop-class-list">`;
-                    if (!sundayChieu.length) html += `<div class="xep-lop-empty-hint">Chưa xếp lớp nào</div>`;
+                    if (!sundayChieu.length && !sundayUnassigned.length) html += `<div class="xep-lop-empty-hint">Chưa xếp lớp nào</div>`;
                     sundayChieu.forEach(name => { html += sundayButton(name, "chieu"); });
+                    sundayUnassigned.forEach(name => { html += sundayAddButton(name, "chieu"); });
                     html += `</div></div>`;
                     html += `</div>`;
                   } else {
-                    // Chỉ hiện các lớp đã xếp trong ngày — các lớp chưa xếp sẽ ẩn.
-                    const visibleNames = excelNames.filter(name => scheduled.has(this._classNameIdentity(name)));
+                    // Hiện tất cả lớp trong ngày: lớp đã xếp (✓, bấm để gỡ) và lớp chưa xếp
+                    // (+, bấm để xếp vào ngày).
+                    const scheduledChips = excelNames.filter(name => scheduled.has(this._classNameIdentity(name)));
+                    const unscheduledChips = excelNames.filter(name => !scheduled.has(this._classNameIdentity(name)));
                     html += `<div class="xep-lop-class-list">`;
-                    if (!visibleNames.length) html += `<div class="xep-lop-empty-hint">Chưa xếp lớp nào</div>`;
-                    visibleNames.forEach(name => {
+                    if (!scheduledChips.length && !unscheduledChips.length) html += `<div class="xep-lop-empty-hint">Chưa xếp lớp nào</div>`;
+                    scheduledChips.forEach(name => {
                       const studentCount = this._xepLopClassStudentCount(name);
                       html += `<button type="button" class="xep-lop-class-btn is-on" data-day="${day}" data-class="${this.esc(name)}" ${allowEdit ? "" : "disabled"} title="Gỡ lớp khỏi ngày này" aria-pressed="true">`;
                       html += `<span class="xep-lop-class-icon">✓</span>`;
+                      html += `<span class="xep-lop-class-name">${this.esc(name)}</span>`;
+                      html += `<span class="xep-lop-student-chip">${studentCount} HS</span>`;
+                      html += `</button>`;
+                    });
+                    unscheduledChips.forEach(name => {
+                      const studentCount = this._xepLopClassStudentCount(name);
+                      html += `<button type="button" class="xep-lop-class-btn is-add" data-day="${day}" data-class="${this.esc(name)}" ${allowEdit ? "" : "disabled"} title="Thêm lớp vào ${this.esc(label)}" aria-pressed="false">`;
+                      html += `<span class="xep-lop-class-icon">+</span>`;
                       html += `<span class="xep-lop-class-name">${this.esc(name)}</span>`;
                       html += `<span class="xep-lop-student-chip">${studentCount} HS</span>`;
                       html += `</button>`;
@@ -5579,24 +5626,19 @@
                * Sau khi nhập đúng, tab Xếp lớp hiện ra và được tự động chuyển đến.
                */
               openXepLopLock() {
-                if (this.scheduleAdminUnlocked) {
+                if (this.xepLopUnlocked) {
                   this.showXepLopPanel();
                   return;
                 }
                 const app = this;
                 this.showPasswordModal({
                   title: "🔓 Mở tab Xếp lớp",
-                  description: "Nhập mật khẩu Xếp lớp để hiện tab xếp lịch cho Thứ 2 → Chủ nhật.",
+                  description: "Nhập mật khẩu Xếp lớp để mở tab và sửa các lớp Thứ 2 → Chủ nhật.",
                   placeholder: "Nhập mật khẩu...",
-                  password: this.XEP_LOP_PASSWORD,
+                  password: this.XEP_LOP_TAB_PASSWORD,
                   onSuccess: () => {
                     app.xepLopUnlocked = true;
-                    // Mở tab Xếp lớp cũng mở chế độ sửa lịch (lớp ở các thứ/chủ nhật).
-                    app.scheduleAdminUnlocked = true;
-                    if (app.dom.scheduleAuthBtn) app.dom.scheduleAuthBtn.textContent = "🔒 Khóa xếp lịch";
-                    if (app.dom.xepLopTabBtn) app.dom.xepLopTabBtn.hidden = false;
-                    if (app.dom.xepLopLockBtn) app.dom.xepLopLockBtn.hidden = true;
-                    app.showToast("✅ Đã mở tab Xếp lớp. Các lớp Thứ 2 → Chủ nhật được lưu mặc định.");
+                    app.showToast("✅ Đã mở tab Xếp lớp.");
                     app.showXepLopPanel();
                   }
                 });
@@ -7306,18 +7348,18 @@
             
                     <div class="class-body">
                       <div class="class-toolbar edit-control">
-                        <button type="button" class="btn btn-outline" data-action="toggle-add">➕ Có học sinh mới</button>
+                        ${this.scheduleEditingUnlocked() ? `<button type="button" class="btn btn-outline" data-action="toggle-add">➕ Có học sinh mới</button>` : ""}
                         <label class="full-toggle${absent.length ? " disabled" : ""}">
                           <input type="checkbox" data-change="class-full" ${classData.isFull ? "checked" : ""} ${absent.length ? "disabled" : ""}>
                           Lớp đi học ĐỦ
                         </label>
                       </div>
             
-                      <div class="add-form${addOpen} edit-control">
+                      ${this.scheduleEditingUnlocked() ? `<div class="add-form${addOpen} edit-control">
                         <input class="input" data-field="new-name" type="text" maxlength="120" placeholder="Họ và tên học sinh">
                         <input class="input" data-field="new-phone" type="tel" inputmode="numeric" maxlength="20" placeholder="Số điện thoại (có thể để trống)">
                         <button type="button" class="btn btn-warning" data-action="confirm-add">Xác nhận thêm học sinh</button>
-                      </div>
+                      </div>` : ""}
             
                       <section class="absent-box">
                         <div class="absent-head">
@@ -9979,6 +10021,6 @@
             window.AttendanceApp.attachFirebase(firebaseApi);
         </script>
 
-    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a5e58c12ba23afed',t:'MTc5NTMyNTQ3OA=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a5e58c12ba23afed',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a5e5b4cd7d4e09c4',t:'MTc5NTMyNzE0Nw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a5e5b4cd7d4e09c4',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
 
 </html>
