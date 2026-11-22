@@ -4472,6 +4472,14 @@
                * Không đổi dữ liệu — chỉ sắp xếp list hiển thị.
                */
               sortScheduleDayList(list) {
+                // Lớp OCEAN / CAN / BLUE / WIN xếp xuống dưới cùng trong tất cả các Thứ.
+                // Nhận diện theo token tên lớp (không dùng normalize vì nó cắt mất tên).
+                const PINNED_BOTTOM = new Set(["ocean", "can", "blue", "win"]);
+                const isPinnedBottom = item => {
+                  const name = String((item && (item.lopName || item.className)) || "").toLowerCase();
+                  if (!name) return false;
+                  return name.split(/[^a-z0-9]+/).filter(Boolean).some(tok => PINNED_BOTTOM.has(tok));
+                };
                 const BUILDING_ORDER = ["237", "58", "30", "158"];
                 const buildingIndex = item => {
                   const b = String(item && item.building || "").trim();
@@ -4503,6 +4511,9 @@
                   String(item && (item.gvName || item.teacherName || item.foreignTeacherName || item.gvNuocNgoai) || "").trim()
                 );
                 return [...list].sort((a, b) => {
+                  // Lớp OCEAN / CAN / BLUE / WIN xếp xuống dưới cùng — sau tất cả các lớp khác.
+                  const pinned = (isPinnedBottom(a) ? 1 : 0) - (isPinnedBottom(b) ? 1 : 0);
+                  if (pinned !== 0) return pinned;
                   // Lớp Ca 2 (tối 19h30 trở đi) xếp xuống dưới cùng — sau tất cả các lớp khác.
                   const ca2 = (isCa2(a) ? 1 : 0) - (isCa2(b) ? 1 : 0);
                   if (ca2 !== 0) return ca2;
@@ -5025,12 +5036,18 @@
                   const key = String(raw || "").trim().toLowerCase();
                   return !excludedNames.has(key);
                 });
+                // Lớp OCEAN / CAN / BLUE / WIN xếp xuống dưới cùng trong tất cả các Thứ.
+                const PINNED_BOTTOM = new Set(["ocean", "can", "blue", "win"]);
+                const isPinnedBottom = name => String(name || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).some(tok => PINNED_BOTTOM.has(tok));
                 // Chỉ giữ các lớp có giáo viên — lớp không có giáo viên bị bỏ khỏi tab Xếp lớp.
                 // Sắp xếp theo số lớp (cấp/grade) tăng dần từ 1 đến 12, lớp không có grade xếp cuối cùng.
+                // Lớp ghim xuống dưới cùng (OCEAN/CAN/BLUE/WIN) luôn nằm dưới tất cả các lớp khác.
                 const excelNames = afterExclusion
                   .filter(name => this.classHasTeacher(name))
                   .slice()
                   .sort((a, b) => {
+                    const pinned = (isPinnedBottom(a) ? 1 : 0) - (isPinnedBottom(b) ? 1 : 0);
+                    if (pinned !== 0) return pinned;
                     const ga = this.classGrade(a);
                     const gb = this.classGrade(b);
                     const na = ga === 0 ? 999 : ga;
@@ -9485,6 +9502,6 @@
             window.AttendanceApp.attachFirebase(firebaseApi);
         </script>
 
-    <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a5e120e518b2f51a',t:'MTc5NTI3OTE0NQ=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a5e120e518b2f51a',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+    </body>
 
 </html>
