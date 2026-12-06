@@ -4238,12 +4238,32 @@
                 if (!text) return "";
                 const stripped = this._stripTeacherFromClassName ? this._stripTeacherFromClassName(text) : "";
                 if (!stripped || stripped === text) return "";
-                const rawLower = text.toLowerCase();
-                const strippedLower = stripped.toLowerCase();
-                const idx = rawLower.indexOf(strippedLower);
-                if (idx === -1) return "";
-                let rem = rawLower.slice(idx + strippedLower.length).replace(/^[-\u2013—\s/]+/, "").replace(/[-\u2013—\s/]+$/, "").trim();
-                return rem;
+
+                // Chuẩn hoá cả tên GV đầy đủ và cách ghi tắt trong Excel (vd "Thu Hà"
+                // và "Lê Thu Hà") về cùng một khoá để không hiện trùng một lớp.
+                const words = text.split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(w => this.fold(w));
+                let best = null;
+                (this.TEACHERS || []).forEach((teacher, order) => {
+                  const name = String(teacher?.name || "").trim();
+                  const tw = this.fold(name).split(/[^a-z0-9]+/).filter(Boolean);
+                  let longest = 0;
+                  for (let i = 0; i < words.length; i++) {
+                    for (let j = 0; j < tw.length; j++) {
+                      let k = 0;
+                      while (i + k < words.length && j + k < tw.length && words[i + k] === tw[j + k]) k++;
+                      if (k > longest) longest = k;
+                    }
+                  }
+                  if (longest && (!best || longest > best.longest || (longest === best.longest && order < best.order))) {
+                    best = { key: this.fold(name).replace(/[^a-z0-9]/g, ""), longest, order };
+                  }
+                });
+                if (best) return best.key;
+
+                // Fallback cho GV không nằm trong danh sách cấu hình.
+                const removed = new Set(stripped.split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(w => this.fold(w)));
+                const teacherWords = words.filter(w => !removed.has(w));
+                return teacherWords.join("");
               },
             
               dedupeScheduleClassOptions(names) {
@@ -4342,6 +4362,24 @@
                 // Loại trùng tên lớp (cùng 1 lớp nhưng khác chỗ): giữ lại lớp có giáo viên đi kèm,
                 // xoá lớp không có giáo viên đi kèm.
                 this.scheduleClassOptions = this.dedupeScheduleClassOptions(displayOptions);
+
+                // Xếp lớp từ cấp nhỏ đến lớn; với lớp ghép L2+3 dùng L2 làm mốc,
+                // tên không có cấp Lx/MG được đưa xuống cuối danh sách.
+                const sortInfo = name => {
+                  const base = this._stripTeacherFromClassName
+                    ? this._stripTeacherFromClassName(String(name || ""))
+                    : String(name || "");
+                  const folded = this.fold(base).toUpperCase();
+                  const levels = [...folded.matchAll(/\bL\s*(\d{1,2})/g)].map(m => Number(m[1]));
+                  if (levels.length) return [levels[0], levels[1] ?? levels[0], folded];
+                  if (/\bMG(?:\s*\+\s*\d+)?\b/.test(folded)) return [0, 0, folded];
+                  if (/\b(?:KID|KINDER|PRESCHOOL|MAM NON)\b/.test(folded)) return [0, 0, folded];
+                  return [999, 999, folded];
+                };
+                this.scheduleClassOptions.sort((a, b) => {
+                  const ka = sortInfo(a), kb = sortInfo(b);
+                  return ka[0] - kb[0] || ka[1] - kb[1] || ka[2].localeCompare(kb[2], "vi");
+                });
               },
             
               normalizeClassName(value) {
@@ -5396,6 +5434,16 @@
                 }
                 return false;
               },
+
+              // Lớp mới có lịch học trong Excel vẫn được giữ/hiển thị dù ô GV chưa rõ.
+              classHasSchedule(name) {
+                try {
+                  const entry = this.findClassEntryByName(name);
+                  return Boolean(entry && entry[1] && String(entry[1].schedule || "").trim());
+                } catch (_) {
+                  return false;
+                }
+              },
             
               /*
                * Kiểm tra tên lớp có chứa tên giáo viên nhúng trong tên lớp hay không.
@@ -5468,12 +5516,11 @@
                 // Lớp OCEAN / CAN / BLUE / WIN xếp xuống dưới cùng trong tất cả các Thứ.
                 const PINNED_BOTTOM = new Set(["ocean", "can", "blue", "win"]);
                 const isPinnedBottom = name => String(name || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).some(tok => PINNED_BOTTOM.has(tok));
-                // Chỉ giữ các lớp có giáo viên — lớp không có giáo viên bị bỏ khỏi tab Xếp lớp.
-                // Lớp ghim (OCEAN/CAN/BLUE/WIN) được giữ lại kể cả khi chưa có giáo viên.
+                // Giữ lớp có GV, lớp ghim, và lớp mới có lịch học trong Excel (kể cả chưa nhận diện GV).
                 // Sắp xếp theo số lớp (cấp/grade) tăng dần từ 1 đến 12, lớp không có grade xếp cuối cùng.
                 // Lớp ghim xuống dưới cùng luôn nằm dưới tất cả các lớp khác.
                 // Gộp các bản trùng tên lớp (cùng lớp gốc): giữ bản CÓ giáo viên.
-                const excelNames = this.dedupeScheduleClassOptions(afterExclusion.filter(name => isPinnedBottom(name) || this.classHasTeacher(name)))
+                const excelNames = this.dedupeScheduleClassOptions(afterExclusion.filter(name => isPinnedBottom(name) || this.classHasTeacher(name) || this.classHasSchedule(name)))
                   .slice()
                   .sort((a, b) => {
                     const pinned = (isPinnedBottom(a) ? 1 : 0) - (isPinnedBottom(b) ? 1 : 0);
@@ -5894,10 +5941,12 @@
               applyClassPolicy() {
                 const PINNED_BOTTOM = new Set(["ocean", "can", "blue", "win"]);
                 const isPinned = name => String(name || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).some(tok => PINNED_BOTTOM.has(tok));
-                const isAllowed = name => {
+                const isAllowed = (name, classData = null) => {
                   const trimmed = String(name || "").trim();
                   if (!trimmed) return false;
-                  return isPinned(trimmed) || this.classHasTeacher(trimmed);
+                  const normalizedName = this.fold(trimmed).replace(/[^a-z0-9]/g, "");
+                  // Giữ lớp mới có lịch trong Excel, kể cả khi giáo viên chưa nhận diện được.
+                  return Boolean(String(classData?.schedule || "").trim()) || normalizedName === "spacex" || normalizedName === "spacel5" || isPinned(trimmed) || this.classHasTeacher(trimmed) || this.classHasSchedule(trimmed);
                 };
             
                 const db = this.db || {};
@@ -5906,7 +5955,7 @@
                 Object.keys(db).forEach(key => {
                   const data = db[key];
                   const name = String((data && data.name) || key || "").trim();
-                  if (!isAllowed(name)) {
+                  if (!isAllowed(name, data)) {
                     deletedDbNames.push(name || key);
                     delete db[key];
                   }
@@ -8905,6 +8954,21 @@
                               } else {
                                 detectedTeacherName = "";
                               }
+
+                              // Một số sheet ghi giáo viên ở cuối ô lịch (vd "...; GV Bảo")
+                              // thay vì ghép vào tiêu đề lớp. Nhận diện và nối với danh sách GV,
+                              // để lớp như SPACE L5 không bị bộ lọc hiểu nhầm là lớp thiếu GV.
+                              const scheduleTeacherMatch = cellB.match(/(?:^|[;,|])\s*(?:GV|GIÁO VIÊN)\s*[:：-]?\s*([^;,|]+)/i);
+                              if (!detectedTeacherName && scheduleTeacherMatch) {
+                                const teacherLabel = String(scheduleTeacherMatch[1] || "").trim();
+                                const labelKey = app.fold(teacherLabel).replace(/[^a-z0-9]/g, "");
+                                const matchedTeacher = (app.TEACHERS || []).find(teacher => {
+                                  const teacherName = String(teacher?.name || "").trim();
+                                  const teacherKey = app.fold(teacherName).replace(/[^a-z0-9]/g, "");
+                                  return teacherKey === labelKey || (labelKey && teacherKey.endsWith(labelKey));
+                                });
+                                detectedTeacherName = matchedTeacher?.name || teacherLabel;
+                              }
                               detectedSchedule = cellB;
                               readingStudents = true;
             
@@ -8925,6 +8989,7 @@
                                 } else {
                                   importedDatabase[currentClassKey].sheet = normalizedSheetName;
                                   importedDatabase[currentClassKey].schedule = detectedSchedule;
+                                  if (detectedTeacherName) importedDatabase[currentClassKey].teacher = detectedTeacherName;
                                 }
             
                                 if (sheetClassNames[normalizedSheetName]) {
